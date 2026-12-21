@@ -1,0 +1,24 @@
+/* ===================================================================
+   anime-fx.css — anime.js 动效增强层配套样式
+   仅在 anime.js 可用时 html 就会挂 .fx-ready（系统“减少动态效果”不再关闭动效），
+   因此下面所有覆盖都是渐进增强：anime.js 不可用时页面保持原样式。
+   =================================================================== */
+
+/* 动画进行中的目标临时关闭 CSS transition，避免与 anime.js 逐帧驱动互相打架 */
+.fx-animating{ transition:none!important; }
+
+/* ---------- kq 考勤页：交给 anime.js 接管的原 CSS 动画 ---------- */
+.fx-ready .quick-login-section{ animation:none!important; }
+.fx-ready .hint{ animation:none!important; }
+.fx-ready .overtime-marquee-text{ animation:none!important; }
+.fx-ready .toast{ animation:none!important; }
+.fx-ready .toast.hide{ animation:none!important; }
+.fx-ready .mo-ct{ animation:none!important; }
+
+/* ---------- machine 机台系统：交给 anime.js 接管的原 CSS 动画 ---------- */
+.fx-ready .page{ animation:none!important; }
+.fx-ready .modal{ animation:none!important; }
+.fx-ready #imgLightbox .lb-box{ animation:none!important; }
+.fx-ready #toast{ transition:none!important; }
+.fx-ready .nav-badge{ animation:none!important; }
+.fx-ready #bootOv{ transition:none!important; }

@@ -1,0 +1,518 @@
+-- 后焦数据管理系统 V2 安全修复脚本（可重复执行 / 幂等）
+-- 覆盖问题：A1 访客快照脱敏、A2 默认管理员口令迁移、A5 服务端权限与审计日志、A6 登录限速与密码策略
+-- 执行位置：Supabase 控制台 -> SQL Editor，整段执行一次；无需停机。
+--
+-- 【执行前必读】
+-- 本脚本末尾会把仍在使用默认口令 122620 的管理员账号重置为下方指定的强密码。
+-- 执行前请把 REPLACE_WITH_ADMIN_STRONG_PASSWORD 替换成你自己的强密码
+-- （至少 10 位、同时包含字母和数字、不超过 72 字节）。
+-- 如果所有管理员都已改过默认密码，该段会自动跳过，不修改任何密码。
+
+create extension if not exists pgcrypto with schema extensions;
+
+-- ============================================================
+-- A1) 访客只读快照：字段白名单投影（脱敏，不再返回 payload 原对象）
+--     访客仍可查看总览/推移分析/筛选，但拿不到测试人员、承认人、
+--     报告编号、原始文件名、备注、测试要求等敏感字段。
+-- ============================================================
+create or replace function public.app_guest_snapshot()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'records', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id',        r.id,
+        'payload', jsonb_build_object(
+          'customer',  r.payload->>'customer',
+          'model',     r.payload->>'model',
+          'baseModel', r.payload->>'baseModel',
+          'testDate',  r.payload->>'testDate',
+          'purpose',   r.payload->>'purpose',
+          'aperture',  r.payload->>'aperture',
+          'maxOfMax',  r.payload->'maxOfMax',
+          'maxOfMin',  r.payload->'maxOfMin',
+          'maxOfAve',  r.payload->'maxOfAve',
+          'gradient',  r.payload->'gradient',
+          'evalType',  r.payload->>'evalType',
+          'stage',     r.payload->'stage',
+          'source',    r.payload->>'source',
+          'example',   r.payload @> '{"example": true}'::jsonb,
+          'testData',  r.payload @> '{"testData": true}'::jsonb
+        ),
+        'version',   r.version,
+        'created_at', r.created_at,
+        'updated_at', r.updated_at
+      ) order by r.payload->>'testDate')
+      from public.backfocus_records r
+      where not (r.payload @> '{"testData": true}'::jsonb)
+    ), '[]'::jsonb),
+    'settings', (
+      select jsonb_build_object('payload', s.payload, 'version', s.version)
+      from public.backfocus_settings s where s.id = 'shared'
+    )
+  );
+$$;
+
+revoke all on function public.app_guest_snapshot() from public, anon, authenticated;
+grant execute on function public.app_guest_snapshot() to anon, authenticated;
+
+-- ============================================================
+-- A5) 审计日志表 + 服务端权限边界（规则修改/批量删除仅管理员）
+-- ============================================================
+create table if not exists public.backfocus_audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  operator_id text not null,
+  action text not null,
+  target_id text,
+  detail jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists backfocus_audit_logs_created_idx
+  on public.backfocus_audit_logs (created_at desc);
+alter table public.backfocus_audit_logs enable row level security;
+revoke all on table public.backfocus_audit_logs from public, anon, authenticated;
+
+create or replace function public.apply_backfocus_ops(p_token text, p_ops jsonb)
+returns setof jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  op jsonb;
+  row_id uuid;
+  current_version bigint;
+  next_version bigint;
+  response jsonb;
+  v_scope text := 'records';
+  v_member text;
+  v_is_admin boolean := false;
+  v_delete_count int;
+  v_old_payload jsonb;
+begin
+  v_member := public._require_member(p_token, false);
+  select (lm.role = 'admin') into v_is_admin
+    from public.lab_members lm where lm.employee_id = v_member;
+  v_is_admin := coalesce(v_is_admin, false);
+
+  if p_ops is null or jsonb_typeof(p_ops) <> 'array'
+     or jsonb_array_length(p_ops) = 0 or jsonb_array_length(p_ops) > 500 then
+    raise exception using errcode = '22023', message = 'invalid operation batch';
+  end if;
+  if octet_length(p_ops::text) > 1048576 then
+    raise exception using errcode = '22023', message = 'operation batch too large';
+  end if;
+
+  -- 非管理员每次最多删除 1 条记录；批量删除/清空仅管理员可执行
+  select count(*) into v_delete_count
+    from jsonb_array_elements(p_ops) e
+   where e->>'action' = 'delete';
+  if v_delete_count > 1 and not v_is_admin then
+    raise exception using errcode = '42501', message = 'admin required';
+  end if;
+
+  for op in select value from jsonb_array_elements(p_ops)
+  loop
+    if jsonb_typeof(op) <> 'object' then
+      raise exception using errcode = '22023', message = 'invalid operation';
+    end if;
+
+    if op->>'action' = 'settings' then
+      if not v_is_admin then
+        raise exception using errcode = '42501', message = 'admin required';
+      end if;
+      if jsonb_typeof(op->'payload') <> 'object'
+         or jsonb_typeof(op->'payload'->'rules') <> 'object'
+         or (op->>'version') is null
+         or octet_length((op->'payload')::text) > 65536 then
+        raise exception using errcode = '22023', message = 'invalid settings payload';
+      end if;
+      select version into current_version
+        from public.backfocus_settings where id = 'shared' for update;
+      if current_version is null
+         or current_version is distinct from (op->>'version')::bigint then
+        raise exception using errcode = '40001', message = 'settings changed';
+      end if;
+      next_version := current_version + 1;
+      update public.backfocus_settings
+         set payload = op->'payload', version = next_version, updated_at = now()
+       where id = 'shared';
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'settings_update', 'shared', jsonb_build_object('version', next_version));
+      v_scope := 'settings';
+      return next jsonb_build_object('version', next_version);
+
+    elsif op->>'action' = 'insert' then
+      if jsonb_typeof(op->'payload') <> 'object' or octet_length((op->'payload')::text) > 65536 then
+        raise exception using errcode = '22023', message = 'invalid record payload';
+      end if;
+      row_id := (op->>'id')::uuid;
+      insert into public.backfocus_records (id, payload)
+      values (row_id, op->'payload')
+      returning jsonb_build_object('id', id, 'payload', payload, 'version', version, 'created_at', created_at, 'updated_at', updated_at)
+        into response;
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'record_insert', row_id::text,
+              jsonb_build_object('version', 1,
+                                 'customer', op->'payload'->>'customer',
+                                 'model', op->'payload'->>'model',
+                                 'testDate', op->'payload'->>'testDate'));
+      return next response;
+
+    elsif op->>'action' = 'update' then
+      if jsonb_typeof(op->'payload') <> 'object' or octet_length((op->'payload')::text) > 65536 then
+        raise exception using errcode = '22023', message = 'invalid record payload';
+      end if;
+      if (op->>'version') is null then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      row_id := (op->>'id')::uuid;
+      update public.backfocus_records
+         set payload = op->'payload', version = version + 1, updated_at = now()
+       where id = row_id and version = (op->>'version')::bigint
+      returning jsonb_build_object('id', id, 'payload', payload, 'version', version, 'created_at', created_at, 'updated_at', updated_at)
+        into response;
+      if not found then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'record_update', row_id::text,
+              jsonb_build_object('version', (op->>'version')::bigint + 1,
+                                 'customer', op->'payload'->>'customer',
+                                 'model', op->'payload'->>'model',
+                                 'testDate', op->'payload'->>'testDate'));
+      return next response;
+
+    elsif op->>'action' = 'delete' then
+      if (op->>'id') is null or (op->>'version') is null then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      row_id := (op->>'id')::uuid;
+      select payload into v_old_payload
+        from public.backfocus_records
+       where id = row_id and version = (op->>'version')::bigint;
+      delete from public.backfocus_records
+       where id = row_id and version = (op->>'version')::bigint;
+      if not found then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'record_delete', row_id::text,
+              jsonb_build_object('version', (op->>'version')::bigint,
+                                 'customer', coalesce(v_old_payload->>'customer', ''),
+                                 'model', coalesce(v_old_payload->>'model', ''),
+                                 'testDate', coalesce(v_old_payload->>'testDate', '')));
+      return next jsonb_build_object('id', row_id);
+
+    else
+      raise exception using errcode = '22023', message = 'unknown operation';
+    end if;
+  end loop;
+  perform public._notify_sync(v_scope);
+end;
+$$;
+
+revoke all on function public.apply_backfocus_ops(text, jsonb) from public, anon, authenticated;
+grant execute on function public.apply_backfocus_ops(text, jsonb) to anon, authenticated;
+
+-- A5) 清空全部记录：独立的管理员 RPC（替代原先用成员 RPC 批量 delete 的方式）
+create or replace function public.app_admin_wipe_records(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_member text;
+  v_count int;
+begin
+  v_member := public._require_member(p_token, true);
+  delete from public.backfocus_records;
+  get diagnostics v_count = row_count;
+  insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+  values (v_member, 'wipe_records', null, jsonb_build_object('deleted', v_count));
+  perform public._notify_sync('records');
+  return jsonb_build_object('deleted', v_count);
+end;
+$$;
+
+revoke all on function public.app_admin_wipe_records(text) from public, anon, authenticated;
+grant execute on function public.app_admin_wipe_records(text) to anon, authenticated;
+
+-- ============================================================
+-- A2/A6) 登录失败限速表 + 新密码强度校验
+-- ============================================================
+create table if not exists public.login_attempts (
+  employee_id_lower text primary key,
+  fail_count integer not null default 0,
+  first_failed_at timestamptz not null default now(),
+  locked_until timestamptz
+);
+alter table public.login_attempts enable row level security;
+revoke all on table public.login_attempts from public, anon, authenticated;
+
+create or replace function public._valid_new_password(p_password text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select p_password is not null
+     and char_length(p_password) >= 8
+     and char_length(p_password) <= 72
+     and octet_length(p_password) <= 72
+     and p_password ~ '[A-Za-z]'
+     and p_password ~ '[0-9]';
+$$;
+
+revoke all on function public._valid_new_password(text) from public, anon, authenticated;
+
+-- A6) 登录：校验锁定状态，失败 5 次锁定 10 分钟；超过 72 字节直接拒绝（避免 bcrypt 截断）
+create or replace function public.app_login(p_employee_id text, p_password text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  m public.lab_members%rowtype;
+  v_id text;
+  v_key text;
+  v_token text;
+  v_expires timestamptz := now() + interval '12 hours';
+  v_fail int;
+  v_first timestamptz;
+  v_locked timestamptz;
+begin
+  v_id := btrim(coalesce(p_employee_id, ''));
+  v_key := lower(v_id);
+  if v_id = '' or char_length(v_id) > 32 or p_password is null
+     or octet_length(p_password) = 0 or octet_length(p_password) > 72 then
+    raise exception using errcode = '28000', message = 'invalid credentials';
+  end if;
+
+  select fail_count, first_failed_at, locked_until
+    into v_fail, v_first, v_locked
+    from public.login_attempts
+   where employee_id_lower = v_key;
+  if found and v_locked is not null and v_locked > now() then
+    perform pg_sleep(0.35);
+    raise exception using errcode = '28000', message = 'too many attempts';
+  end if;
+
+  select * into m from public.lab_members lm where lower(lm.employee_id) = v_key limit 1;
+  if not found or m.active is not true or m.password_hash is null
+     or extensions.crypt(p_password, m.password_hash) <> m.password_hash then
+    if not found or v_first is null or v_locked is not null
+       or v_first < now() - interval '15 minutes' then
+      v_fail := 1;
+      v_first := now();
+      v_locked := null;
+    else
+      v_fail := v_fail + 1;
+      if v_fail >= 5 then
+        v_locked := now() + interval '10 minutes';
+      end if;
+    end if;
+    insert into public.login_attempts (employee_id_lower, fail_count, first_failed_at, locked_until)
+    values (v_key, v_fail, v_first, v_locked)
+    on conflict (employee_id_lower) do update
+      set fail_count = excluded.fail_count,
+          first_failed_at = excluded.first_failed_at,
+          locked_until = excluded.locked_until;
+    perform pg_sleep(0.35);
+    raise exception using errcode = '28000', message = 'invalid credentials';
+  end if;
+
+  delete from public.login_attempts where employee_id_lower = v_key;
+  delete from public.login_attempts where first_failed_at < now() - interval '1 day';
+  delete from public.lab_sessions where expires_at <= now();
+  v_token := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+  insert into public.lab_sessions (token_hash, employee_id, expires_at)
+  values (public._token_hash(v_token), m.employee_id, v_expires);
+  return jsonb_build_object('token', v_token, 'employeeId', m.employee_id, 'role', m.role, 'expiresAt', v_expires);
+end;
+$$;
+
+revoke all on function public.app_login(text, text) from public, anon, authenticated;
+grant execute on function public.app_login(text, text) to anon, authenticated;
+
+-- A6) 新建/重置/编辑成员密码统一走 8–72 位且含字母+数字的新策略
+drop function if exists public.app_admin_create_member(text, text, text);
+create or replace function public.app_admin_create_member(p_token text, p_employee_id text, p_password text, p_role text default 'member')
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_admin text;
+  v_id text := btrim(coalesce(p_employee_id, ''));
+  v_pwd text := coalesce(p_password, '');
+  v_role text := lower(btrim(coalesce(p_role, 'member')));
+begin
+  v_admin := public._require_member(p_token, true);
+  if v_role not in ('member', 'admin') then
+    raise exception using errcode = '22023', message = 'invalid role';
+  end if;
+  if v_id !~ '^[A-Za-z0-9._-]{2,32}$' then
+    raise exception using errcode = '22023', message = 'invalid employee id';
+  end if;
+  if not public._valid_new_password(v_pwd) then
+    raise exception using errcode = '22023', message = 'invalid password';
+  end if;
+  begin
+    insert into public.lab_members (employee_id, password_hash, role, active)
+    values (v_id, extensions.crypt(v_pwd, extensions.gen_salt('bf', 10)), v_role, true);
+  exception when unique_violation then
+    raise exception using errcode = '23505', message = 'member exists';
+  end;
+  perform public._notify_sync('members');
+  return jsonb_build_object('employeeId', v_id, 'role', v_role, 'active', true);
+end;
+$$;
+
+revoke all on function public.app_admin_create_member(text, text, text, text) from public, anon, authenticated;
+grant execute on function public.app_admin_create_member(text, text, text, text) to anon, authenticated;
+
+create or replace function public.app_admin_reset_password(p_token text, p_employee_id text, p_password text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_admin text;
+  v_pwd text := coalesce(p_password, '');
+  m public.lab_members%rowtype;
+begin
+  v_admin := public._require_member(p_token, true);
+  if not public._valid_new_password(v_pwd) then
+    raise exception using errcode = '22023', message = 'invalid password';
+  end if;
+  select * into m from public.lab_members lm
+   where lower(lm.employee_id) = lower(btrim(coalesce(p_employee_id, ''))) limit 1;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'member not found';
+  end if;
+  update public.lab_members
+     set password_hash = extensions.crypt(v_pwd, extensions.gen_salt('bf', 10)), updated_at = now()
+   where employee_id = m.employee_id;
+  delete from public.lab_sessions where employee_id = m.employee_id;
+  perform public._notify_sync('members');
+  return jsonb_build_object('employeeId', m.employee_id);
+end;
+$$;
+
+revoke all on function public.app_admin_reset_password(text, text, text) from public, anon, authenticated;
+grant execute on function public.app_admin_reset_password(text, text, text) to anon, authenticated;
+
+create or replace function public.app_admin_update_member(
+  p_token text, p_employee_id text, p_new_employee_id text, p_password text, p_role text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id text := btrim(coalesce(p_new_employee_id, ''));
+  v_role text := lower(btrim(coalesce(p_role, 'member')));
+  v_pwd text := coalesce(p_password, '');
+  m public.lab_members%rowtype;
+  v_others int;
+begin
+  perform public._require_member(p_token, true);
+  if v_role not in ('member', 'admin') then
+    raise exception using errcode = '22023', message = 'invalid role';
+  end if;
+  if v_id !~ '^[A-Za-z0-9._-]{2,32}$' then
+    raise exception using errcode = '22023', message = 'invalid employee id';
+  end if;
+  if v_pwd <> '' and not public._valid_new_password(v_pwd) then
+    raise exception using errcode = '22023', message = 'invalid password';
+  end if;
+  select * into m from public.lab_members lm
+   where lower(lm.employee_id) = lower(btrim(coalesce(p_employee_id, ''))) limit 1;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'member not found';
+  end if;
+  if m.role = 'admin' and v_role <> 'admin' then
+    select count(*) into v_others from public.lab_members lm2
+     where lm2.role = 'admin' and lm2.active and lower(lm2.employee_id) <> lower(m.employee_id);
+    if v_others = 0 then
+      raise exception using errcode = '22023', message = 'cannot demote last admin';
+    end if;
+  end if;
+  if lower(v_id) <> lower(m.employee_id) then
+    delete from public.lab_sessions where employee_id = m.employee_id;
+  end if;
+  begin
+    update public.lab_members
+       set employee_id = v_id,
+           role = v_role,
+           password_hash = case when v_pwd <> '' then extensions.crypt(v_pwd, extensions.gen_salt('bf', 10)) else password_hash end,
+           updated_at = now()
+     where employee_id = m.employee_id;
+  exception when unique_violation then
+    raise exception using errcode = '23505', message = 'member exists';
+  end;
+  if v_pwd <> '' then
+    delete from public.lab_sessions where employee_id = v_id;
+  end if;
+  perform public._notify_sync('members');
+  return jsonb_build_object('employeeId', v_id, 'role', v_role, 'active', m.active, 'createdAt', m.created_at);
+end;
+$$;
+
+revoke all on function public.app_admin_update_member(text, text, text, text, text) from public, anon, authenticated;
+grant execute on function public.app_admin_update_member(text, text, text, text, text) to anon, authenticated;
+
+-- ============================================================
+-- A2) 默认管理员口令迁移：仅当管理员账号仍是默认 122620 时才重置
+--     【执行前把下面占位符改成你的强密码】
+-- ============================================================
+do $$
+declare
+  v_new_pwd text := 'REPLACE_WITH_ADMIN_STRONG_PASSWORD';
+  v_ids text[];
+  v_updated int := 0;
+begin
+  select array_agg(employee_id) into v_ids
+    from public.lab_members
+   where role = 'admin'
+     and password_hash is not null
+     and extensions.crypt('122620', password_hash) = password_hash;
+
+  if v_ids is null or array_length(v_ids, 1) = 0 then
+    raise notice '未发现仍使用默认口令的管理员账号，跳过密码迁移';
+    return;
+  end if;
+
+  if not public._valid_new_password(v_new_pwd) then
+    raise exception '请先将脚本中的初始管理员密码占位符替换为至少 8 位且包含字母和数字的强密码';
+  end if;
+
+  update public.lab_members
+     set password_hash = extensions.crypt(v_new_pwd, extensions.gen_salt('bf', 10)),
+         updated_at = now()
+   where employee_id = any(v_ids);
+  get diagnostics v_updated = row_count;
+
+  delete from public.lab_sessions where employee_id = any(v_ids);
+  raise notice '已将 % 个仍使用默认口令的管理员账号重置为脚本中的强密码，并清空其会话', v_updated;
+end $$;
+
+-- 通知 PostgREST 重新加载函数与表结构
+notify pgrst, 'reload schema';
+
+-- 运维查询（管理员自查，可在 SQL Editor 执行）：
+--   审计日志：select created_at, operator_id, action, target_id, detail
+--             from public.backfocus_audit_logs order by created_at desc limit 100;
+--   登录锁定：select employee_id_lower, fail_count, first_failed_at, locked_until
+--             from public.login_attempts order by first_failed_at desc;
+--   手动解锁：delete from public.login_attempts where employee_id_lower = lower('工号');

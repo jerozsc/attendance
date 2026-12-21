@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: file:; font-src 'self' file:; connect-src 'self' https://ejcndbhqzxblbiclnpcp.supabase.co wss://ejcndbhqzxblbiclnpcp.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<title>后焦数据管理系统</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231d4ed8'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='2.2' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="v2/css/style.css?v=20261219v2i">
+</head>
+<body>
+<div class="app" id="app" hidden>
+  <aside class="sidebar" id="sidebar" aria-label="主导航">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2"/><path d="M12 3v5.8M19.8 16.5l-5-2.9M4.2 16.5l5-2.9"/></svg>
+      </span>
+      <strong>后焦数据管理</strong>
+      <button class="icon-btn only-mobile" id="closeNav" aria-label="关闭菜单" data-icon="x"></button>
+    </div>
+    <nav class="nav" id="nav">
+      <span class="nav-ind" id="navInd" aria-hidden="true"></span>
+      <button class="nav-item active" data-view="dashboard" data-title="数据总览">
+        <span class="nav-ic" data-icon="layout-dashboard"></span><span class="nav-tx">数据总览</span>
+      </button>
+      <button class="nav-item" data-view="reports" data-title="报告总览">
+        <span class="nav-ic" data-icon="file-text"></span><span class="nav-tx">报告总览</span>
+      </button>
+      <button class="nav-item" data-view="trend" data-title="推移分析">
+        <span class="nav-ic" data-icon="line-chart"></span><span class="nav-tx">推移分析</span>
+      </button>
+      <button class="nav-item" data-view="records" data-title="数据台账">
+        <span class="nav-ic" data-icon="database"></span><span class="nav-tx">数据台账</span>
+        <span class="nav-count" id="navCount">0</span>
+      </button>
+      <button class="nav-item" data-view="import" data-title="报告导入">
+        <span class="nav-ic" data-icon="file-up"></span><span class="nav-tx">报告导入</span>
+      </button>
+      <button class="nav-item" data-view="imports" data-title="导入记录">
+        <span class="nav-ic" data-icon="history"></span><span class="nav-tx">导入记录</span>
+      </button>
+      <div class="nav-sep" id="navSep"></div>
+      <button class="nav-item" data-view="settings" data-title="系统设置">
+        <span class="nav-ic" data-icon="settings"></span><span class="nav-tx">系统设置</span>
+      </button>
+    </nav>
+    <div class="sidebar-foot">
+      <span class="user-mail" id="userEmail"></span>
+      <span class="role-tag" id="userRole" hidden></span>
+      <button type="button" class="link-btn" id="btnLogout">退出</button>
+    </div>
+  </aside>
+  <div class="sidebar-mask" id="sidebarMask"></div>
+
+  <div class="main" id="mainApp" hidden>
+    <header class="topbar">
+      <button class="icon-btn only-mobile" id="openNav" aria-label="打开菜单" data-icon="menu"></button>
+      <div class="page-title"><h1 id="pageTitle">数据总览</h1></div>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost" id="btnExport"><span class="ic" data-icon="download"></span>导出 CSV</button>
+        <button class="btn btn-primary" id="btnQuickImport"><span class="ic" data-icon="upload"></span>导入报告</button>
+      </div>
+    </header>
+
+    <main class="content" id="content">
+      <!-- 总览 -->
+      <section class="view active" id="view-dashboard">
+        <div class="kpi-grid" id="kpiGrid"></div>
+        <div class="card">
+          <div class="card-head">
+            <h2>客户向 × 机种汇总</h2>
+            <div class="seg" id="dashGroupSeg" role="tablist" aria-label="汇总维度">
+              <button class="seg-btn active" data-group="customer" role="tab">按客户向</button>
+              <button class="seg-btn" data-group="purpose" role="tab">按测试目的</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="dashSummary"></div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>最近报告</h2>
+              <button class="link-btn" id="btnViewAll" data-goto="records">查看全部 <span class="ic" data-icon="arrow-right"></span></button>
+            </div>
+            <div class="recent-list" id="recentList"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>客户向汇总</h2></div>
+            <div class="table-wrap" id="custCards"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 推移分析 -->
+      <section class="view" id="view-trend">
+        <div class="card filter-card">
+          <div class="filter-row">
+            <div class="field">
+              <label for="trendCustomer">客户向</label>
+              <select id="trendCustomer"></select>
+            </div>
+            <div class="field">
+              <label for="trendModel">镜头型号</label>
+              <div class="combo">
+                <input id="trendModel" type="text" placeholder="选择型号" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="trendModelList" aria-autocomplete="list">
+                <button type="button" class="combo-btn" aria-label="展开镜头型号选项" aria-haspopup="listbox" aria-controls="trendModelList"></button>
+                <div class="combo-list" id="trendModelList" role="listbox" hidden></div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="trendPurpose">测试目的</label>
+              <select id="trendPurpose"></select>
+            </div>
+            <div class="field">
+              <label for="trendType">报告类型</label>
+              <select id="trendType"></select>
+            </div>
+            <div class="field">
+              <label for="trendPeriod">时间维度</label>
+              <select id="trendPeriod">
+                <option value="">全部时间</option>
+                <option value="month">按月份</option>
+                <option value="quarter">按季度</option>
+                <option value="year">按年度</option>
+              </select>
+            </div>
+            <div class="field" id="trendPeriodValueWrap" hidden>
+              <label id="trendPeriodValueLabel">月份</label>
+              <div class="multi" id="trendMonthMulti">
+                <button type="button" class="multi-btn" id="trendMonthBtn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="trendPeriodValueLabel trendMonthText"><span id="trendMonthText">全部月份</span></button>
+                <div class="multi-panel" id="trendMonthPanel" hidden role="listbox" aria-multiselectable="true" aria-label="月份"></div>
+              </div>
+              <select id="trendQuarter" aria-labelledby="trendPeriodValueLabel" hidden></select>
+              <select id="trendYear" aria-labelledby="trendPeriodValueLabel" hidden></select>
+            </div>
+            <div class="field field-grow">
+              <label>&nbsp;</label>
+              <div class="trend-summary" id="trendSummary"></div>
+            </div>
+          </div>
+        </div>
+        <div class="chart-grid">
+          <div class="card chart-card">
+            <div class="card-head">
+              <h2><span class="legend-dot dot-max"></span>Max of max <span class="unit">μm</span></h2>
+              <span class="chart-stat" id="statMax"></span>
+            </div>
+            <div class="chart-box" id="chartMax"></div>
+          </div>
+          <div class="card chart-card">
+            <div class="card-head">
+              <h2><span class="legend-dot dot-min"></span>Max of min <span class="unit">μm</span></h2>
+              <span class="chart-stat" id="statMin"></span>
+            </div>
+            <div class="chart-box" id="chartMin"></div>
+          </div>
+          <div class="card chart-card">
+            <div class="card-head">
+              <h2><span class="legend-dot dot-ave"></span>Max of ave <span class="unit">μm</span></h2>
+              <span class="chart-stat" id="statAve"></span>
+            </div>
+            <div class="chart-box" id="chartAve"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>推移数据明细</h2></div>
+          <div class="table-wrap" id="trendTable"></div>
+        </div>
+      </section>
+
+      <!-- 报告总览 -->
+      <section class="view" id="view-reports">
+        <div class="card filter-card">
+          <div class="filter-row">
+            <div class="field">
+              <label for="rpSearch">搜索</label>
+              <div class="input-ic">
+                <span class="ic" data-icon="search"></span>
+                <input id="rpSearch" type="search" placeholder="型号 / 报告编号 / 文件名 / 测试目的" autocomplete="off">
+              </div>
+            </div>
+            <div class="field">
+              <label for="rpCustomer">客户向</label>
+              <select id="rpCustomer"></select>
+            </div>
+            <div class="field">
+              <label for="rpType">报告类型</label>
+              <select id="rpType">
+                <option value="">全部类型</option><option value="regular">定期</option><option value="experiment">实验单</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="rpSub">子类</label>
+              <select id="rpSub"></select>
+            </div>
+            <div class="field">
+              <label for="rpVerdict">判定</label>
+              <select id="rpVerdict">
+                <option value="">全部</option><option value="合格">合格</option><option value="预警">预警</option><option value="不合格">不合格</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="rpFrom">开始日期</label>
+              <input id="rpFrom" type="date">
+            </div>
+            <div class="field">
+              <label for="rpTo">结束日期</label>
+              <input id="rpTo" type="date">
+            </div>
+            <div class="field field-btn">
+              <label>&nbsp;</label>
+              <button class="btn btn-ghost" id="btnRpReset"><span class="ic" data-icon="rotate-ccw"></span>重置</button>
+            </div>
+          </div>
+        </div>
+        <div class="metric-row rp-metrics" id="rpMetrics"></div>
+        <div class="card">
+          <div class="card-head"><h2>机种总览 <span class="badge badge-soft" id="rpCount">0 个机种</span></h2></div>
+          <div class="table-wrap" id="rpModels"></div>
+        </div>
+      </section>
+
+      <!-- 数据台账 -->
+      <section class="view" id="view-records">
+        <div class="card filter-card">
+          <div class="filter-row">
+            <div class="field">
+              <label for="fSearch">搜索</label>
+              <div class="input-ic">
+                <span class="ic" data-icon="search"></span>
+                <input id="fSearch" type="search" placeholder="型号 / 报告编号 / 人员 / 文件名" autocomplete="off">
+              </div>
+            </div>
+            <div class="field">
+              <label for="fCustomer">客户向</label>
+              <select id="fCustomer"></select>
+            </div>
+            <div class="field">
+              <label for="fModel">镜头型号</label>
+              <div class="combo">
+                <input id="fModel" type="text" placeholder="全部机种" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="fModelList" aria-autocomplete="list">
+                <button type="button" class="combo-btn" aria-label="展开镜头型号选项" aria-haspopup="listbox" aria-controls="fModelList"></button>
+                <div class="combo-list" id="fModelList" role="listbox" hidden></div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="fPurpose">测试目的</label>
+              <select id="fPurpose"></select>
+            </div>
+            <div class="field">
+              <label for="fVerdict">判定</label>
+              <select id="fVerdict">
+                <option value="">全部</option><option value="合格">合格</option><option value="预警">预警</option><option value="不合格">不合格</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="fFrom">开始日期</label>
+              <input id="fFrom" type="date">
+            </div>
+            <div class="field">
+              <label for="fTo">结束日期</label>
+              <input id="fTo" type="date">
+            </div>
+            <div class="field field-btn">
+              <label>&nbsp;</label>
+              <button class="btn btn-ghost" id="btnResetFilter"><span class="ic" data-icon="rotate-ccw"></span>重置</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>测试记录 <span class="badge badge-soft" id="recCount">0 条</span></h2>
+            <div class="head-actions">
+              <button class="btn btn-ghost" id="btnExportCsv"><span class="ic" data-icon="download"></span>导出 CSV</button>
+              <button class="btn btn-primary" id="btnAddRecord"><span class="ic" data-icon="plus"></span>手动录入</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="recordsTable"></div>
+          <div class="pager" id="pager"></div>
+        </div>
+      </section>
+
+      <!-- 报告导入 -->
+      <section class="view" id="view-import">
+        <div class="import-grid">
+          <div class="card">
+            <div class="card-head"><h2>上传 Excel 报告</h2></div>
+            <div class="dropzones">
+              <div class="dropzone zone" id="dropzoneY11" tabindex="0" role="button" aria-label="选择或拖入 Y11 报告">
+                <strong class="zone-name">Y11</strong>
+                <span class="drop-ic" data-icon="cloud-upload"></span>
+                <span class="zone-txt">拖拽或点击上传</span>
+                <input type="file" id="fileInputY11" accept=".xlsx,.xls" multiple hidden>
+              </div>
+              <div class="dropzone zone" id="dropzoneY15" tabindex="0" role="button" aria-label="选择或拖入 Y15 报告">
+                <strong class="zone-name">Y15</strong>
+                <span class="drop-ic" data-icon="cloud-upload"></span>
+                <span class="zone-txt">拖拽或点击上传</span>
+                <input type="file" id="fileInputY15" accept=".xlsx,.xls" multiple hidden>
+              </div>
+            </div>
+            <div class="import-toolbar" id="importToolbar" hidden>
+              <div class="import-meta" id="importMeta"></div>
+              <div class="head-actions">
+                <button class="btn btn-ghost" id="btnClearQueue">清空</button>
+                <button class="btn btn-primary" id="btnCommitImport"><span class="ic" data-icon="check"></span>确认入库</button>
+              </div>
+            </div>
+            <div class="queue" id="importQueue"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>解析规则</h2></div>
+            <ul class="tip-list">
+              <li><b>解析字段</b>：Y11 报告解析型号、时间、测试目的、光圈、三项极值/均值；Y15 定期报告解析时间、型号、评价类型、梯度、光圈档位及测试评价，Y15 实验单解析测试目的、光圈、测试要求及本次测试结论。</li>
+              <li><b>报告分类</b>：Y11 仅测试目的完全为「周后焦定期监控」「月度定期」属定期，其余为实验单；Y15 梯度为「周次管控」「月次管控」「加严管控」属定期，其余为实验单。</li>
+              <li><b>判定与去重</b>：按系统客户向规则自动判定，报告原文结论仅作对照；同客户向、同型号、同日期、同目的视为重复。</li>
+            </ul>
+            <div class="manual-cta">
+              <strong>直接手动录入</strong>
+              <button class="btn btn-ghost" id="btnManualImport"><span class="ic" data-icon="pencil"></span>手动录入</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 导入记录 -->
+      <section class="view" id="view-imports">
+        <div class="card filter-card">
+          <div class="filter-row">
+            <div class="field">
+              <label for="ilSearch">搜索</label>
+              <div class="input-ic">
+                <span class="ic" data-icon="search"></span>
+                <input id="ilSearch" type="search" placeholder="文件名 / 操作人 / 型号 / 客户向" autocomplete="off">
+              </div>
+            </div>
+            <div class="field">
+              <label for="ilOperator">操作人</label>
+              <select id="ilOperator"></select>
+            </div>
+            <div class="field">
+              <label for="ilCustomer">客户向</label>
+              <select id="ilCustomer"></select>
+            </div>
+            <div class="field">
+              <label for="ilStatus">入库结果</label>
+              <select id="ilStatus"></select>
+            </div>
+            <div class="field">
+              <label for="ilFrom">开始日期</label>
+              <input id="ilFrom" type="date">
+            </div>
+            <div class="field">
+              <label for="ilTo">结束日期</label>
+              <input id="ilTo" type="date">
+            </div>
+            <div class="field field-btn">
+              <label>&nbsp;</label>
+              <button class="btn btn-ghost" id="btnIlReset"><span class="ic" data-icon="rotate-ccw"></span>重置</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>导入记录 <span class="badge badge-soft" id="ilCount">0 条</span></h2>
+            <div class="head-actions">
+              <button class="btn btn-ghost" id="btnIlExport"><span class="ic" data-icon="download"></span>导出 CSV</button>
+              <button class="btn btn-danger" id="btnIlClear"><span class="ic" data-icon="trash-2"></span>清空记录</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="ilTable"></div>
+          <div class="pager" id="ilPager"></div>
+        </div>
+      </section>
+
+      <!-- 系统设置 -->
+      <section class="view" id="view-settings">
+        <div class="settings-tabs" id="settingsTabs" role="tablist" aria-label="系统设置分类" hidden>
+          <button type="button" class="stab active" data-stab="rules" role="tab">限制规则</button>
+          <button type="button" class="stab" data-stab="members" role="tab">人员管理</button>
+          <button type="button" class="stab" data-stab="testdata" role="tab">测试数据</button>
+          <button type="button" class="stab" data-stab="maint" role="tab">数据维护</button>
+        </div>
+        <div class="stab-panel" data-stab-panel="rules" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>限值规则 <span class="unit">μm</span></h2>
+              <button class="btn btn-primary" id="btnSaveRules"><span class="ic" data-icon="save"></span>保存并重算</button>
+            </div>
+            <div class="rule-cards" id="ruleCards"></div>
+            <div class="rule-add">
+              <div class="rule-add-title">新增客户向规则</div>
+              <div class="rule-add-grid">
+                <label>客户向<input id="newRuleCustomer" list="dlCustomers" placeholder="如 A2" autocomplete="off"></label>
+                <label>F1.0 档 最大<input id="newF10Max" type="number" step="0.01" min="0"></label>
+                <label>F1.0 档 均值<input id="newF10Ave" type="number" step="0.01" min="0"></label>
+                <label>非 F1.0 档 最大<input id="newGtMax" type="number" step="0.01" min="0"></label>
+                <label>非 F1.0 档 均值<input id="newGtAve" type="number" step="0.01" min="0"></label>
+                <button class="btn btn-ghost" id="btnAddCustRule" type="button">添加</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stab-panel" data-stab-panel="members" hidden>
+          <div class="card">
+            <div class="card-head"><h2>实验室成员 <span class="badge badge-soft" id="memberCount">0 人</span></h2></div>
+            <div class="member-add">
+              <label for="newMemberId">工号<input id="newMemberId" type="text" placeholder="如 A12345" autocomplete="off" spellcheck="false" maxlength="32"></label>
+              <label for="newMemberPwd">初始密码<input id="newMemberPwd" type="password" placeholder="8–72 位，含字母+数字" autocomplete="new-password" maxlength="72"></label>
+              <label for="newMemberRole">角色<select id="newMemberRole"><option value="member">成员</option><option value="admin">管理员</option></select></label>
+              <button class="btn btn-primary" id="btnAddMember" type="button"><span class="ic" data-icon="plus"></span>添加成员</button>
+            </div>
+            <div id="memberList"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>当前登录系统的成员</h2></div>
+            <div class="detail-grid" id="currentMemberInfo" style="margin-bottom:0"></div>
+          </div>
+        </div>
+        <div class="stab-panel" data-stab-panel="testdata" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>测试数据 <span class="badge badge-soft" id="testDataCount">0 条</span></h2>
+            </div>
+            <div class="test-add-row">
+              <button type="button" class="btn btn-ghost" id="btnAddTestOk"><span class="ic" data-icon="circle-check"></span>新增合格记录</button>
+              <button type="button" class="btn btn-ghost" id="btnAddTestWarn"><span class="ic" data-icon="alert-triangle"></span>新增预警记录</button>
+              <button type="button" class="btn btn-ghost" id="btnAddTestBad"><span class="ic" data-icon="circle-x"></span>新增不合格记录</button>
+              <button type="button" class="btn btn-ghost" id="btnAddTestMix"><span class="ic" data-icon="plus"></span>随机新增 5 条</button>
+            </div>
+            <div class="test-del-row">
+              <div class="head-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="btnDelTestLatest"><span class="ic" data-icon="trash-2"></span>删除最近新增一条</button>
+                <button type="button" class="btn btn-danger btn-sm" id="btnClearTest"><span class="ic" data-icon="trash-2"></span>清空测试数据</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stab-panel" data-stab-panel="maint" hidden>
+          <div class="card">
+            <div class="card-head"><h2>数据维护</h2></div>
+            <div class="maint-row">
+              <button class="btn btn-ghost" id="btnBackup"><span class="ic" data-icon="download"></span>导出 JSON 备份</button>
+              <button class="btn btn-ghost" id="btnRestore"><span class="ic" data-icon="upload"></span>从备份追加记录</button>
+              <input type="file" id="restoreInput" accept=".json" hidden>
+              <button class="btn btn-ghost" id="btnClearExample"><span class="ic" data-icon="trash-2"></span>清除示例数据</button>
+              <button class="btn btn-danger" id="btnWipe"><span class="ic" data-icon="trash-2"></span>清空全部记录</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- 录入/编辑弹窗 -->
+<div class="modal" id="recordModal" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h2 id="modalTitle">手动录入</h2>
+      <button class="icon-btn" id="modalClose" aria-label="关闭" data-icon="x"></button>
+    </div>
+    <form id="recordForm" novalidate>
+      <input type="hidden" id="rfId">
+      <div class="form-grid">
+        <div class="field"><label for="rfCustomer">客户向 <span class="req">*</span></label><input id="rfCustomer" list="dlCustomers" placeholder="如：Y11" required autocomplete="off"><datalist id="dlCustomers"></datalist></div>
+        <div class="field"><label for="rfModel">镜头型号 <span class="req">*</span></label><input id="rfModel" list="dlModels" placeholder="如：DEMO-1000+底座" required autocomplete="off"><datalist id="dlModels"></datalist></div>
+        <div class="field"><label for="rfBase">基础机种</label><input id="rfBase" placeholder="留空自动取 + 前部分"></div>
+        <div class="field"><label for="rfDate">测试时间 <span class="req">*</span></label><input id="rfDate" type="date" required></div>
+        <div class="field"><label for="rfPurpose">测试目的 <span class="req">*</span></label><input id="rfPurpose" list="dlPurposes" placeholder="如：月度定期" required autocomplete="off"><datalist id="dlPurposes"></datalist></div>
+        <div class="field"><label for="rfReportNo">报告编号</label><input id="rfReportNo" placeholder="如：000000000"></div>
+        <div class="field"><label for="rfMax">Max of max（μm） <span class="req">*</span></label><input id="rfMax" type="number" step="0.01" required></div>
+        <div class="field"><label for="rfMin">Max of min（μm） <span class="req">*</span></label><input id="rfMin" type="number" step="0.01" required></div>
+        <div class="field"><label for="rfAve">Max of ave（μm） <span class="req">*</span></label><input id="rfAve" type="number" step="0.01" required></div>
+        <div class="field"><label for="rfOp">测试人员</label><input id="rfOp" placeholder="如：张三/李四"></div>
+        <div class="field"><label for="rfAperture">镜头光圈（限值依据）</label><input id="rfAperture" placeholder="如：F1.0 / F2.0" autocomplete="off"></div>
+        <div class="field"><label for="rfRemark">备注</label><input id="rfRemark" placeholder="可选"></div>
+      </div>
+      <div class="verdict-preview" id="verdictPreview"></div>
+      <div class="form-error" id="formError" role="alert"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" id="modalCancel">取消</button>
+        <button type="submit" class="btn btn-primary"><span class="ic" data-icon="save"></span>保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 详情弹窗 -->
+<div class="modal" id="detailModal" hidden role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+  <div class="modal-panel modal-wide">
+    <div class="modal-head">
+      <h2 id="detailTitle">报告详情</h2>
+      <button class="icon-btn" id="detailClose" aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div class="detail-body" id="detailBody"></div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-danger" id="detailDelete"><span class="ic" data-icon="trash-2"></span>删除</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-ghost" id="detailTrend"><span class="ic" data-icon="line-chart"></span>查看推移</button>
+      <button type="button" class="btn btn-primary" id="detailEdit"><span class="ic" data-icon="pencil"></span>编辑</button>
+    </div>
+  </div>
+</div>
+
+<!-- 导入记录详情弹窗 -->
+<div class="modal" id="importLogModal" hidden role="dialog" aria-modal="true" aria-labelledby="importLogTitle">
+  <div class="modal-panel modal-wide">
+    <div class="modal-head">
+      <h2 id="importLogTitle">导入记录详情</h2>
+      <button class="icon-btn" id="importLogClose" aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div class="detail-body" id="importLogBody"></div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-danger" id="importLogDelete"><span class="ic" data-icon="trash-2"></span>删除记录</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-ghost" id="importLogDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 编辑成员弹窗 -->
+<div class="modal" id="pwdModal" hidden role="dialog" aria-modal="true" aria-labelledby="pwdTitle">
+  <div class="modal-panel modal-sm">
+    <div class="modal-head">
+      <h2 id="pwdTitle">编辑成员</h2>
+      <button class="icon-btn" id="pwdClose" aria-label="关闭" data-icon="x"></button>
+    </div>
+    <form id="pwdForm" novalidate>
+      <div class="field"><label for="pwdEmpId">工号</label><input id="pwdEmpId" type="text" autocomplete="off" spellcheck="false" maxlength="32" required></div>
+      <div class="field"><label for="pwdNew">新密码</label><input id="pwdNew" type="password" autocomplete="new-password" placeholder="留空则不修改" maxlength="72"></div>
+      <div class="field"><label for="pwdRole">角色</label><select id="pwdRole"><option value="member">成员</option><option value="admin">管理员</option></select></div>
+      <div class="form-error" id="pwdError" role="alert"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" id="pwdCancel">取消</button>
+        <button type="submit" class="btn btn-primary"><span class="ic" data-icon="save"></span>保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 二次确认弹窗 -->
+<div class="modal" id="confirmModal" hidden role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMsg">
+  <div class="modal-panel modal-confirm">
+    <div class="confirm-body">
+      <span class="confirm-icon is-danger" id="confirmIcon" aria-hidden="true" data-icon="alert-triangle"></span>
+      <div class="confirm-copy">
+        <h2 id="confirmTitle">确认操作</h2>
+        <p id="confirmMsg"></p>
+      </div>
+    </div>
+    <div class="modal-foot confirm-foot">
+      <button type="button" class="btn btn-ghost" id="confirmCancel">取消</button>
+      <button type="button" class="btn btn-danger-solid" id="confirmOk">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+<div class="auth-screen" id="authScreen" hidden>
+  <form class="auth-panel" id="loginForm">
+    <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2"/><path d="M12 3v5.8M19.8 16.5l-5-2.9M4.2 16.5l5-2.9"/></svg></div>
+    <h1>后焦数据管理</h1>
+    <label for="loginAccount">工号</label><input id="loginAccount" type="text" autocomplete="username" spellcheck="false" placeholder="请输入工号" required>
+    <label for="loginPassword">密码</label><input id="loginPassword" type="password" autocomplete="current-password" required>
+    <div class="auth-error" id="loginError" role="alert"></div>
+    <button class="btn btn-primary" id="loginSubmit" type="submit">登录</button>
+    <div class="auth-sep"><span>或</span></div>
+    <button class="btn btn-ghost auth-guest" id="btnGuest" type="button">访客查看</button>
+  </form>
+</div>
+<div class="auth-loading" id="authLoading">正在连接共享数据…</div>
+
+<script src="v2/js/supabase-config.js?v=20261219v2i"></script>
+<script src="v2/js/cloud.js?v=20261219v2i"></script>
+<script src="v2/vendor/xlsx.full.min.js"></script>
+<script src="v2/vendor/echarts.min.js"></script>
+<script src="v2/js/parser.js?v=20261219v2i"></script>
+<script src="v2/js/seed.js?v=20261219v2i"></script>
+<script src="v2/js/data.js?v=20261219v2i"></script>
+<script src="v2/js/icons.js?v=20261219v2i"></script>
+<script src="v2/js/charts.js?v=20261219v2i"></script>
+<script src="v2/vendor/anime.iife.min.js"></script>
+<script src="v2/js/motion.js?v=20261219v2i"></script>
+<script src="v2/js/realtime.js?v=20261219v2i"></script>
+<script src="v2/js/app.js?v=20261219v2i"></script>
+</body>
+</html>

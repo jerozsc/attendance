@@ -1,0 +1,195 @@
+-- 后焦数据管理系统 V2 安全修复：仅 A5（服务端权限边界 + 审计日志 + 管理员清空 RPC）
+-- 可重复执行（幂等）；不包含 A1 访客脱敏、A2 默认管理员口令迁移、A6 登录限速与密码策略。
+-- 执行位置：Supabase 控制台 -> SQL Editor，整段执行一次。
+-- 说明：V2 前端已改为「清空全部记录」调用 app_admin_wipe_records，执行本脚本后该按钮才会正常工作。
+
+create extension if not exists pgcrypto with schema extensions;
+
+-- 1) 审计日志表（浏览器不可直接读取，仅受控函数写入）
+create table if not exists public.backfocus_audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  operator_id text not null,
+  action text not null,
+  target_id text,
+  detail jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists backfocus_audit_logs_created_idx
+  on public.backfocus_audit_logs (created_at desc);
+alter table public.backfocus_audit_logs enable row level security;
+revoke all on table public.backfocus_audit_logs from public, anon, authenticated;
+
+-- 2) 受控写入：规则修改/批量删除仅管理员；记录增删改建写入审计日志
+create or replace function public.apply_backfocus_ops(p_token text, p_ops jsonb)
+returns setof jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  op jsonb;
+  row_id uuid;
+  current_version bigint;
+  next_version bigint;
+  response jsonb;
+  v_scope text := 'records';
+  v_member text;
+  v_is_admin boolean := false;
+  v_delete_count int;
+  v_old_payload jsonb;
+begin
+  v_member := public._require_member(p_token, false);
+  select (lm.role = 'admin') into v_is_admin
+    from public.lab_members lm where lm.employee_id = v_member;
+  v_is_admin := coalesce(v_is_admin, false);
+
+  if p_ops is null or jsonb_typeof(p_ops) <> 'array'
+     or jsonb_array_length(p_ops) = 0 or jsonb_array_length(p_ops) > 500 then
+    raise exception using errcode = '22023', message = 'invalid operation batch';
+  end if;
+  if octet_length(p_ops::text) > 1048576 then
+    raise exception using errcode = '22023', message = 'operation batch too large';
+  end if;
+
+  -- 非管理员每次最多删除 1 条记录；批量删除/清空仅管理员可执行
+  select count(*) into v_delete_count
+    from jsonb_array_elements(p_ops) e
+   where e->>'action' = 'delete';
+  if v_delete_count > 1 and not v_is_admin then
+    raise exception using errcode = '42501', message = 'admin required';
+  end if;
+
+  for op in select value from jsonb_array_elements(p_ops)
+  loop
+    if jsonb_typeof(op) <> 'object' then
+      raise exception using errcode = '22023', message = 'invalid operation';
+    end if;
+
+    if op->>'action' = 'settings' then
+      if not v_is_admin then
+        raise exception using errcode = '42501', message = 'admin required';
+      end if;
+      if jsonb_typeof(op->'payload') <> 'object'
+         or jsonb_typeof(op->'payload'->'rules') <> 'object'
+         or (op->>'version') is null
+         or octet_length((op->'payload')::text) > 65536 then
+        raise exception using errcode = '22023', message = 'invalid settings payload';
+      end if;
+      select version into current_version
+        from public.backfocus_settings where id = 'shared' for update;
+      if current_version is null
+         or current_version is distinct from (op->>'version')::bigint then
+        raise exception using errcode = '40001', message = 'settings changed';
+      end if;
+      next_version := current_version + 1;
+      update public.backfocus_settings
+         set payload = op->'payload', version = next_version, updated_at = now()
+       where id = 'shared';
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'settings_update', 'shared', jsonb_build_object('version', next_version));
+      v_scope := 'settings';
+      return next jsonb_build_object('version', next_version);
+
+    elsif op->>'action' = 'insert' then
+      if jsonb_typeof(op->'payload') <> 'object' or octet_length((op->'payload')::text) > 65536 then
+        raise exception using errcode = '22023', message = 'invalid record payload';
+      end if;
+      row_id := (op->>'id')::uuid;
+      insert into public.backfocus_records (id, payload)
+      values (row_id, op->'payload')
+      returning jsonb_build_object('id', id, 'payload', payload, 'version', version, 'created_at', created_at, 'updated_at', updated_at)
+        into response;
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'record_insert', row_id::text,
+              jsonb_build_object('version', 1,
+                                 'customer', op->'payload'->>'customer',
+                                 'model', op->'payload'->>'model',
+                                 'testDate', op->'payload'->>'testDate'));
+      return next response;
+
+    elsif op->>'action' = 'update' then
+      if jsonb_typeof(op->'payload') <> 'object' or octet_length((op->'payload')::text) > 65536 then
+        raise exception using errcode = '22023', message = 'invalid record payload';
+      end if;
+      if (op->>'version') is null then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      row_id := (op->>'id')::uuid;
+      update public.backfocus_records
+         set payload = op->'payload', version = version + 1, updated_at = now()
+       where id = row_id and version = (op->>'version')::bigint
+      returning jsonb_build_object('id', id, 'payload', payload, 'version', version, 'created_at', created_at, 'updated_at', updated_at)
+        into response;
+      if not found then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'record_update', row_id::text,
+              jsonb_build_object('version', (op->>'version')::bigint + 1,
+                                 'customer', op->'payload'->>'customer',
+                                 'model', op->'payload'->>'model',
+                                 'testDate', op->'payload'->>'testDate'));
+      return next response;
+
+    elsif op->>'action' = 'delete' then
+      if (op->>'id') is null or (op->>'version') is null then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      row_id := (op->>'id')::uuid;
+      select payload into v_old_payload
+        from public.backfocus_records
+       where id = row_id and version = (op->>'version')::bigint;
+      delete from public.backfocus_records
+       where id = row_id and version = (op->>'version')::bigint;
+      if not found then
+        raise exception using errcode = '40001', message = 'record changed';
+      end if;
+      insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+      values (v_member, 'record_delete', row_id::text,
+              jsonb_build_object('version', (op->>'version')::bigint,
+                                 'customer', coalesce(v_old_payload->>'customer', ''),
+                                 'model', coalesce(v_old_payload->>'model', ''),
+                                 'testDate', coalesce(v_old_payload->>'testDate', '')));
+      return next jsonb_build_object('id', row_id);
+
+    else
+      raise exception using errcode = '22023', message = 'unknown operation';
+    end if;
+  end loop;
+  perform public._notify_sync(v_scope);
+end;
+$$;
+
+revoke all on function public.apply_backfocus_ops(text, jsonb) from public, anon, authenticated;
+grant execute on function public.apply_backfocus_ops(text, jsonb) to anon, authenticated;
+
+-- 3) 清空全部记录：仅管理员可调用的独立 RPC
+create or replace function public.app_admin_wipe_records(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_member text;
+  v_count int;
+begin
+  v_member := public._require_member(p_token, true);
+  delete from public.backfocus_records;
+  get diagnostics v_count = row_count;
+  insert into public.backfocus_audit_logs (operator_id, action, target_id, detail)
+  values (v_member, 'wipe_records', null, jsonb_build_object('deleted', v_count));
+  perform public._notify_sync('records');
+  return jsonb_build_object('deleted', v_count);
+end;
+$$;
+
+revoke all on function public.app_admin_wipe_records(text) from public, anon, authenticated;
+grant execute on function public.app_admin_wipe_records(text) to anon, authenticated;
+
+notify pgrst, 'reload schema';
+
+-- 运维查询（管理员在 SQL Editor 执行）：
+--   审计日志：select created_at, operator_id, action, target_id, detail
+--             from public.backfocus_audit_logs order by created_at desc limit 100;
+--   清理旧审计（可选）：delete from public.backfocus_audit_logs where created_at < now() - interval '180 days';
