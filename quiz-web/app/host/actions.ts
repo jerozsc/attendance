@@ -38,11 +38,28 @@ export async function settleRoundAction(): Promise<ActionResult<RoundSummary>> {
   return withHost(admin.settleRound);
 }
 
-export async function createQuestionAction(input: unknown): Promise<ActionResult> {
+export async function createQuestionAction(input: unknown, groupId: unknown = null): Promise<ActionResult> {
   const draft = validateQuestionDraft(input);
   if (!draft.ok) return draft;
+  if (groupId !== null && !isUuid(groupId)) return { ok: false, error: '请选择题组后再添加题目' };
   const { content, options, correctAnswer } = draft.value;
-  return withHost(() => admin.createQuestion(content, options, correctAnswer));
+  return withHost(() => admin.createQuestion(content, options, correctAnswer, groupId));
+}
+
+export async function createGroupAction(name: unknown): Promise<ActionResult> {
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  if (!trimmed || trimmed.length > 80) return { ok: false, error: '题组名称应为 1–80 个字符' };
+  return withHost(() => admin.createGroup(trimmed));
+}
+
+export async function deleteGroupAction(groupId: unknown): Promise<ActionResult> {
+  if (!isUuid(groupId)) return { ok: false, error: '题组编号无效' };
+  return withHost(() => admin.deleteGroup(groupId));
+}
+
+export async function setQuestionGroupAction(questionId: unknown, groupId: unknown): Promise<ActionResult> {
+  if (!isUuid(questionId) || !isUuid(groupId)) return { ok: false, error: '题目或题组编号无效' };
+  return withHost(() => admin.setQuestionGroup(questionId, groupId));
 }
 
 export async function deleteQuestionAction(questionId: unknown): Promise<ActionResult> {

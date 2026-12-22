@@ -29,7 +29,7 @@ www.ytotsys.xyz/quiz/*    ── 根项目的 rewrite 代理 ──> 第二个 V
 2. 本地克隆目录里保留原来的 `gift/`、`houjiao/`、`kq/`、`machine/`、`index.html`、`style.css` 等文件。
 3. 把本机的 `quiz-web/` **整个文件夹**复制到克隆目录的根目录，使路径变成 `attendance/quiz-web/`（不要多套一层 `答题/quiz-web`）。
 4. 用本机已经改好的 `index.html` 覆盖克隆目录根部的 `index.html`（新增了「答题现场」方块，链接指向 `quiz/`）。
-5. 根目录的 `vercel.json` 在本次准备的文件里已经加好 `/quiz/:path*` 的 rewrite，但目标地址是占位符 `REPLACE-WITH-QUIZ-PROJECT-URL`；等下面第 2 步拿到答题项目的 Production URL 后再替换它（见第 3 步）。如果先推了包含占位符的版本，原有主站仍能打开，只有 `/quiz/` 暂时不能访问。
+5. 根目录的 `vercel.json` 在本次准备的文件里已经加好 `/quiz` 的 rewrite。等下面第 2 步确认答题项目的 Production URL 后，再核对目标域名（见第 3 步）；如果实际域名不同，替换目标里的 `attendance-quiz.vercel.app`。如果先用了错误的目标域名，原有主站仍能打开，只有 `/quiz/` 暂时不能访问。
 6. 确认 **不要上传** `quiz-web/.env.local`、`quiz-web/node_modules`、`quiz-web/.next`、`quiz-web/.npm-cache`、`quiz-web/.artifacts`。`.env.local` 里是真实密钥，绝对不能进 GitHub。`quiz-web/.gitignore` 已经忽略它们，但网页上传方式不会管 `.gitignore`，请自己检查。
 7. GitHub Desktop 填写提交说明（如 `Add quiz web app`）→ **Commit to main** → **Push origin**。
 
@@ -64,33 +64,29 @@ www.ytotsys.xyz/quiz/*    ── 根项目的 rewrite 代理 ──> 第二个 V
 
 ## 3. 让 www.ytotsys.xyz/quiz/ 代理到第二个项目
 
-在 GitHub 仓库**根目录**编辑 `vercel.json`，改成下面这样，并把 `<QUIZ_URL>` 换成第 2 步复制的 Production URL（只留域名部分，例如 `https://attendance-quiz-xxxx.vercel.app`）：
+在 GitHub 仓库**根目录**编辑 `vercel.json`，改成下面这样。目标项目当前的 Production 域名是 `https://attendance-quiz.vercel.app`；如果你的 Vercel 项目域名不同，把三处 `attendance-quiz.vercel.app` 都换成实际域名（只留域名部分，不要带路径）：
 
 ```json
 {
   "trailingSlash": true,
   "rewrites": [
     {
-      "source": "/quiz/:path*",
-      "destination": "https://<QUIZ_URL>/quiz/:path*"
-    }
-  ]
-}
-```
-
-示例（不要照抄例子里的项目名）：
-
-```json
-{
-  "trailingSlash": true,
-  "rewrites": [
+      "source": "/quiz",
+      "destination": "https://attendance-quiz.vercel.app/quiz/"
+    },
     {
-      "source": "/quiz/:path*",
-      "destination": "https://attendance-quiz-xxxx.vercel.app/quiz/:path*"
+      "source": "/quiz/",
+      "destination": "https://attendance-quiz.vercel.app/quiz/"
+    },
+    {
+      "source": "/quiz/(.*)",
+      "destination": "https://attendance-quiz.vercel.app/quiz/$1"
     }
   ]
 }
 ```
+
+> 需要显式匹配带结尾斜杠的 `/quiz/` 和 `/quiz/login/`：主站启用了 `trailingSlash: true`，只写 `/quiz/:path*` 时不会匹配这些页面地址（会返回主站 Vercel 404）；静态文件 `/quiz/icon.svg` 反而能匹配。上面三条规则覆盖了无斜杠、根路径和任意子路径。
 
 提交并 Push 到 `main`。现有的主站 Vercel 项目会自动重新部署（如果没有自动部署，进现有项目 → Deployments → 最新一次部署右侧菜单 → Redeploy）。
 
@@ -106,7 +102,7 @@ www.ytotsys.xyz/quiz/*    ── 根项目的 rewrite 代理 ──> 第二个 V
 
 上线前在 Supabase SQL Editor 运行最新的数据库补丁：
 
-- [20261221007000_broadcast_round_settlement.txt](./supabase/migrations/20261221007000_broadcast_round_settlement.txt)
+- [20261221008000_device_resume_registration_window_groups.txt](./supabase/migrations/20261221008000_device_resume_registration_window_groups.txt)
 
 这是包含之前全部函数的聚合补丁，重复运行安全。没有这一步，主持人点击「结算本轮」等新按钮会提示缺函数。
 
@@ -122,10 +118,11 @@ www.ytotsys.xyz/quiz/*    ── 根项目的 rewrite 代理 ──> 第二个 V
 
 | 现象 | 检查 |
 |---|---|
-| `www.ytotsys.xyz/quiz/` 404 | 根目录 `vercel.json` 的 rewrite 没提交、目标 URL 写错、或主站项目没重新部署 |
+| `www.ytotsys.xyz/quiz/` 404、但 `/quiz/icon.svg` 能开 | 根 rewrite 的 `source` 没匹配带结尾斜杠的页面；改成 `/quiz`、`/quiz/`、`/quiz/(.*)` 三条规则并重新部署主站 |
+| `www.ytotsys.xyz/quiz/` 404、静态文件也 404 | 根目录 `vercel.json` 的 rewrite 没提交、目标域名写错、或主站项目没重新部署 |
 | 第二个项目 `/quiz/` 白屏/静态资源 404 | Root Directory 是否确实选了 `quiz-web`；确认最新代码里的 `next.config.ts` 有 `basePath: '/quiz'` 和 `trailingSlash: true` |
 | 页面能开但提示缺 Supabase 配置 | 第二个 Vercel 项目少加了环境变量；加好后需要 Redeploy |
-| 提示数据库尚未初始化/缺函数 | 在 Supabase SQL Editor 运行最新 07000 `.txt` 补丁 |
+| 提示数据库尚未初始化/缺函数 | 在 Supabase SQL Editor 运行最新 08000 `.txt` 补丁；新版页面依赖新函数和新字段，必须先运行它 |
 | 登录后跳回首页或跳到 `/login` | 确认部署的是最新代码；旧版硬编码链接已改为遵守 `/quiz` basePath 的写法 |
 | 手机端与电脑端地址不同 | 两端都使用 `https://www.ytotsys.xyz/quiz/...`，或者都先用第二个项目的 `https://<QUIZ_URL>/quiz/...` 验证 |
 | 主站其他页面坏了 | 只需恢复根 `vercel.json` 的 rewrite 配置并重新部署，`quiz-web/` 是独立目录不会动原有文件 |

@@ -18,6 +18,7 @@ import { Brand } from '@/components/brand';
 import { Modal } from '@/components/modal';
 import { RoundSummaryContent } from '@/components/round-summary-content';
 import { friendlyMessage } from '@/lib/errors';
+import { clearParticipantToken } from '@/lib/participant-token';
 import { formatQuestionNumber, percentage, remainingSeconds, type OptionKey } from '@/lib/rules';
 import { getSupabaseBrowserClient } from '@/lib/supabase-browser';
 import type { HistoryRecord, PlayState } from '@/lib/types';
@@ -176,6 +177,7 @@ export function AnswerRoom({ state, sync, onSubmit, onSelectOption, onFinalizeEx
         setLoggingOut(false);
         return;
       }
+      clearParticipantToken();
       window.location.reload();
     } catch (caught) {
       setLogoutError(friendlyMessage(caught));
@@ -203,8 +205,8 @@ export function AnswerRoom({ state, sync, onSubmit, onSelectOption, onFinalizeEx
               setLogoutError('');
               setLogoutOpen(true);
             }}
-            aria-label="退出当前身份"
-            title="退出当前身份"
+            aria-label="切换答题者"
+            title="切换答题者"
           >
             <LogOut size={18} aria-hidden="true" />
           </button>
@@ -525,21 +527,21 @@ export function AnswerRoom({ state, sync, onSubmit, onSelectOption, onFinalizeEx
         open={logoutOpen}
         onClose={() => setLogoutOpen(false)}
         busy={loggingOut}
-        title="退出当前身份？"
+        title="切换答题者？"
         size="sm"
         footer={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => setLogoutOpen(false)} disabled={loggingOut}>取消</button>
             <button type="button" className="btn btn-dark" onClick={() => void confirmLogout()} disabled={loggingOut}>
               {loggingOut ? <LoaderCircle className="spin" size={18} aria-hidden="true" /> : <LogOut size={18} aria-hidden="true" />}
-              {loggingOut ? '正在退出…' : '退出并重新登记'}
+              {loggingOut ? '正在退出…' : '退出并切换'}
             </button>
           </>
         }
       >
         <div className="confirm-body">
           <p className="field-help">
-            用相同的工号、部门和姓名再次登记，可恢复原有记录、复活卡和资格。
+            退出后会清除本机登记，下一位答题者需要重新填写信息。普通关闭页面不会退出，下次打开会自动进入当前身份。
           </p>
           {logoutError ? (
             <p className="form-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{logoutError}</span></p>

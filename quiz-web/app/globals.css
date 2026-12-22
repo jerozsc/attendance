@@ -1470,11 +1470,11 @@ textarea::placeholder {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.65fr);
-  gap: clamp(20px, 4vw, 54px);
+  gap: clamp(18px, 2.4vw, 32px);
   align-items: center;
-  min-height: 320px;
-  border-radius: 26px;
-  padding: clamp(24px, 3.6vw, 42px);
+  min-height: 246px;
+  border-radius: 22px;
+  padding: clamp(18px, 2.3vw, 28px);
   overflow: hidden;
   isolation: isolate;
   color: var(--white);
@@ -1527,7 +1527,7 @@ textarea::placeholder {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 18px;
-  margin-bottom: 22px;
+  margin-bottom: 12px;
 }
 
 .stage-kicker {
@@ -1561,11 +1561,11 @@ textarea::placeholder {
 }
 
 .stage-question {
-  font-size: clamp(1.3rem, 2.4vw, 1.8rem);
+  font-size: clamp(1.15rem, 1.9vw, 1.5rem);
   font-weight: 800;
-  line-height: 1.55;
+  line-height: 1.48;
   letter-spacing: -0.01em;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
   overflow-wrap: anywhere;
 }
 
@@ -1580,10 +1580,10 @@ textarea::placeholder {
   align-items: center;
   gap: 9px;
   min-width: 0;
-  padding: 9px 11px;
+  padding: 7px 10px;
   border-radius: 10px;
   border: 1px solid rgba(255, 253, 248, 0.13);
-  font-size: 0.83rem;
+  font-size: 0.79rem;
   color: #cfc9bd;
   line-height: 1.55;
 }
@@ -1618,8 +1618,8 @@ textarea::placeholder {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 14px;
-  margin-top: 24px;
-  padding-top: 18px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid rgba(255, 253, 248, 0.12);
 }
 
@@ -1640,7 +1640,7 @@ textarea::placeholder {
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: 190px;
+  min-height: 140px;
 }
 
 .stage-mystery {
@@ -1656,8 +1656,8 @@ textarea::placeholder {
 
 .host-dial {
   position: relative;
-  width: 190px;
-  height: 190px;
+  width: 154px;
+  height: 154px;
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -1684,7 +1684,7 @@ textarea::placeholder {
 
 .host-dial-number {
   font-family: var(--font-num);
-  font-size: 4.4rem;
+  font-size: 3.6rem;
   font-weight: 900;
   line-height: 1;
   letter-spacing: -0.06em;
@@ -1700,7 +1700,7 @@ textarea::placeholder {
 .host-dial-caption {
   position: absolute;
   z-index: 1;
-  bottom: 34px;
+  bottom: 25px;
   font-size: 0.7rem;
   color: #aaa499;
   letter-spacing: 0.08em;
@@ -1723,9 +1723,9 @@ textarea::placeholder {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  width: 190px;
-  padding: 24px 16px;
-  border-radius: 22px;
+  width: 154px;
+  padding: 18px 12px;
+  border-radius: 20px;
   background: var(--lime);
   color: var(--ink);
   transform: rotate(2deg);
@@ -1740,7 +1740,7 @@ textarea::placeholder {
 
 .stage-result strong {
   font-family: var(--font-num);
-  font-size: 4.8rem;
+  font-size: 3.8rem;
   font-weight: 900;
   line-height: 1.1;
   letter-spacing: -0.04em;
@@ -2427,6 +2427,397 @@ textarea::placeholder {
   height: 5px;
   border-radius: 50%;
   background: var(--red);
+}
+
+/* ---------- question bank groups / target ---------- */
+
+.stage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 214px;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.stage-aside {
+  display: flex;
+  min-width: 0;
+}
+
+.bank-launcher {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 20px 16px;
+  border: 2px solid var(--ink);
+  border-radius: 22px;
+  background: var(--lime);
+  color: var(--ink);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  box-shadow: 6px 6px 0 var(--ink);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.bank-launcher:hover:not(:disabled) {
+  transform: translateY(-3px);
+  box-shadow: 8px 8px 0 var(--ink);
+}
+
+.bank-launcher:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.bank-launcher-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 17px;
+  background: var(--ink);
+  color: var(--lime);
+}
+
+.bank-launcher-title {
+  font-size: 1.55rem;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.bank-launcher-meta {
+  color: #424b25;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.bank-launcher-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(28, 26, 22, 0.35);
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.group-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bank-filter-tabs {
+  margin-bottom: 14px;
+}
+
+.group-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.group-tab:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.group-tab.is-active {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--white);
+}
+
+.group-tab:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.group-tab-count {
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(28, 26, 22, 0.08);
+  font-size: 0.72rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-tab.is-active .group-tab-count {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--lime);
+}
+
+.question-target {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.question-target strong {
+  color: var(--ink);
+}
+
+.bank-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.bank-manager-section {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.bank-manager-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.bank-manager-title h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.bank-manager-count,
+.bank-manager-empty {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.bank-manager-empty {
+  padding: 14px 4px;
+  text-align: center;
+}
+
+.bank-group-create {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.bank-group-create .field {
+  flex: 1;
+  margin: 0;
+}
+
+.bank-group-remove {
+  margin-top: 8px;
+}
+
+.bank-manager-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+.bank-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  padding: 2px;
+  overflow-y: auto;
+}
+
+.bank-manage-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.bank-manage-content {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.bank-manage-move {
+  flex-shrink: 0;
+}
+
+.bank-group-select {
+  width: auto;
+  min-width: 118px;
+  max-width: 168px;
+  height: 36px;
+  padding: 0 8px;
+  font-size: 0.8rem;
+}
+
+.bank-manager-add {
+  margin-top: 12px;
+}
+
+/* ---------- read-only spectator view ---------- */
+
+.spectator-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 13px 16px;
+  border: 1.5px solid #e3bd62;
+  border-radius: 16px;
+  background: #fff6d8;
+  color: #574512;
+}
+
+.spectator-banner > svg {
+  flex-shrink: 0;
+}
+
+.spectator-restore {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.register-back {
+  margin-top: 8px;
+}
+
+.spectator-banner div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.5;
+}
+
+.spectator-banner strong {
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+
+.spectator-banner span {
+  font-size: 0.8rem;
+}
+
+.is-spectator .answer-option {
+  pointer-events: none;
+  cursor: default;
+}
+
+.spectator-tally {
+  margin-top: 16px;
+}
+
+@media (max-width: 960px) {
+  .stage-row {
+    grid-template-columns: 1fr;
+  }
+
+  .bank-launcher {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 12px 16px;
+    text-align: left;
+    border-radius: 16px;
+    box-shadow: 4px 4px 0 var(--ink);
+  }
+
+  .bank-launcher-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+  }
+
+  .bank-launcher-icon svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .bank-launcher-title {
+    font-size: 1.15rem;
+  }
+
+  .bank-launcher-meta {
+    margin-left: auto;
+    font-size: 0.76rem;
+  }
+
+  .bank-launcher-action {
+    display: none;
+  }
+}
+
+@media (max-width: 540px) {
+  .bank-launcher-meta {
+    display: none;
+  }
+
+  .group-tab {
+    padding: 7px 11px;
+    font-size: 0.78rem;
+  }
+
+  .bank-manager-section {
+    padding: 12px;
+  }
+
+  .bank-group-create {
+    flex-wrap: wrap;
+  }
+
+  .bank-group-create .field {
+    flex-basis: 100%;
+  }
+
+  .bank-manage-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .bank-group-select {
+    width: 100%;
+    max-width: none;
+  }
+
+  .spectator-banner {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    padding: 11px 12px;
+  }
+
+  .spectator-restore {
+    margin-left: 30px;
+  }
 }
 
 /* ---------- round summary + celebration ---------- */
@@ -4241,9 +4632,9 @@ textarea::placeholder {
   }
 
   .stage {
-    padding: 20px 17px 22px;
+    padding: 16px 17px 18px;
     border-radius: 20px;
-    min-height: 280px;
+    min-height: 210px;
     gap: 16px;
   }
 

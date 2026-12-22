@@ -6,13 +6,15 @@ import type { RealtimeChannel, Session } from '@supabase/supabase-js';
 import { CircleAlert, LoaderCircle, RefreshCw } from 'lucide-react';
 import { Brand } from '@/components/brand';
 import { friendlyMessage } from '@/lib/errors';
+import { clearParticipantToken, getOrCreateParticipantToken, getParticipantToken } from '@/lib/participant-token';
 import type { OptionKey } from '@/lib/rules';
 import { getSupabaseBrowserClient } from '@/lib/supabase-browser';
 import type { PlayState } from '@/lib/types';
 import { AnswerRoom, type SyncState } from './answer-room';
 import { RegistrationForm } from './registration-form';
+import { SpectatorRoom } from './spectator-room';
 
-type Phase = 'booting' | 'error' | 'register' | 'ready';
+type Phase = 'booting' | 'error' | 'register' | 'spectate' | 'ready';
 
 type SelectionResult = { ok: boolean; error?: string };
 type SelectionQueueItem = {
@@ -65,6 +67,38 @@ async function finalizeIfDue(
   return data as PlayState;
 }
 
+async function fetchPlayState(supabase: ReturnType<typeof getSupabaseBrowserClient>): Promise<PlayState> {
+  const { data, error } = await supabase.rpc('get_play_state');
+  if (error) throw error;
+  if (!data || typeof data !== 'object') throw new Error('服务端没有返回答题状态');
+  return data as PlayState;
+}
+
+/** A returning browser first tries its durable device token before showing registration/spectator mode. */
+async function readStateWithResume(supabase: ReturnType<typeof getSupabaseBrowserClient>): Promise<PlayState> {
+  let next = await fetchPlayState(supabase);
+  if (next.me) {
+    if (!getParticipantToken()) {
+      // Seed a durable token for browsers that registered before the token feature existed.
+      const token = getOrCreateParticipantToken();
+      const { data, error } = await supabase.rpc('remember_participant', { p_device_token: token });
+      if (error || data !== true) clearParticipantToken();
+    }
+  } else {
+    const token = getParticipantToken();
+    if (token) {
+      const { data, error } = await supabase.rpc('resume_participant', { p_device_token: token });
+      if (error) throw error;
+      if (data && typeof data === 'object') {
+        next = await fetchPlayState(supabase);
+      } else {
+        clearParticipantToken();
+      }
+    }
+  }
+  return finalizeIfDue(supabase, next);
+}
+
 function BootScreen() {
   return (
     <div className="play-shell play-shell--centered">
@@ -113,6 +147,8 @@ export default function PlayClient() {
   const [bootError, setBootError] = useState('');
   const [sync, setSync] = useState<SyncState>('connecting');
   const [optimisticSelection, setOptimisticSelection] = useState<{ questionId: string; option: OptionKey } | null>(null);
+  const [restoringIdentity, setRestoringIdentity] = useState(false);
+  const restoringRef = useRef(false);
   const seqRef = useRef(0);
   const stateRef = useRef<PlayState | null>(null);
   const selectionQueueRef = useRef<SelectionQueueItem[]>([]);
@@ -121,7 +157,11 @@ export default function PlayClient() {
   const applyState = useCallback((next: PlayState) => {
     stateRef.current = next;
     setState(next);
-    setPhase(next.me ? 'ready' : 'register');
+    if (next.me) {
+      restoringRef.current = false;
+      setRestoringIdentity(false);
+    }
+    setPhase(next.me ? 'ready' : (next.registration_open || restoringRef.current) ? 'register' : 'spectate');
   }, []);
 
   useEffect(() => {
@@ -145,11 +185,7 @@ export default function PlayClient() {
     seqRef.current = seq;
     try {
       const supabase = getSupabaseBrowserClient();
-      const { data, error } = await supabase.rpc('get_play_state');
-      if (error) throw error;
-      if (!data || typeof data !== 'object') throw new Error('服务端没有返回答题状态');
-      if (seq !== seqRef.current) return null;
-      const next = await finalizeIfDue(supabase, data as PlayState);
+      const next = await readStateWithResume(supabase);
       if (seq !== seqRef.current) return null;
       applyState(next);
       return next;
@@ -172,12 +208,7 @@ export default function PlayClient() {
         await supabase.realtime.setAuth(session.access_token);
         if (cancelled) return;
 
-        const { data, error } = await supabase.rpc('get_play_state');
-        if (cancelled) return;
-        if (error) throw error;
-        if (!data || typeof data !== 'object') throw new Error('服务端没有返回答题状态');
-
-        const initialState = await finalizeIfDue(supabase, data as PlayState);
+        const initialState = await readStateWithResume(supabase);
         if (cancelled) return;
         applyState(initialState);
 
@@ -209,7 +240,7 @@ export default function PlayClient() {
 
   // Realtime is primary. While it is connecting/down, poll as a fallback; also catch up on tab focus.
   useEffect(() => {
-    if (phase !== 'ready' && phase !== 'register') return;
+    if (phase !== 'ready' && phase !== 'register' && phase !== 'spectate') return;
     const delay = sync === 'live' ? 20000 : 2500;
     const refreshIfVisible = () => {
       if (document.visibilityState === 'visible') void refreshState();
@@ -228,6 +259,18 @@ export default function PlayClient() {
     const next = await refreshState();
     return next !== null;
   }, [refreshState]);
+
+  const beginRestore = useCallback(() => {
+    restoringRef.current = true;
+    setRestoringIdentity(true);
+    setPhase('register');
+  }, []);
+
+  const cancelRestore = useCallback(() => {
+    restoringRef.current = false;
+    setRestoringIdentity(false);
+    setPhase('spectate');
+  }, []);
 
   const handleSubmitAnswer = useCallback(
     async (option: OptionKey): Promise<{ ok: boolean; error?: string }> => {
@@ -349,7 +392,15 @@ export default function PlayClient() {
 
   if (phase === 'booting') return <BootScreen />;
   if (phase === 'error') return <BootError message={bootError} />;
-  if (phase === 'register') return <RegistrationForm onRegistered={handleRegistered} />;
+  if (phase === 'register') {
+    return (
+      <RegistrationForm
+        onRegistered={handleRegistered}
+        onBack={restoringIdentity && state && !state.registration_open ? cancelRestore : undefined}
+      />
+    );
+  }
+  if (phase === 'spectate' && state) return <SpectatorRoom state={state} sync={sync} onRestore={beginRestore} />;
   if (!state?.me) return <BootScreen />;
 
   return (

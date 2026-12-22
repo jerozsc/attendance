@@ -50,7 +50,13 @@ function InlineError({ message }: { message: string }) {
   );
 }
 
-export function QuestionModal({ open, onClose, onDone }: BaseModalProps) {
+export function QuestionModal({
+  open,
+  onClose,
+  onDone,
+  groupId,
+  groupName,
+}: BaseModalProps & { groupId: string | null; groupName?: string }) {
   const [draft, setDraft] = useState<QuestionDraft>(emptyDraft);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -84,9 +90,9 @@ export function QuestionModal({ open, onClose, onDone }: BaseModalProps) {
     setError('');
     setPending(true);
     try {
-      const result = await createQuestionAction(validation.value);
+      const result = await createQuestionAction(validation.value, groupId);
       if (result.ok) {
-        onDone(result, '题目已保存到题库');
+        onDone(result, groupName ? `题目已保存到「${groupName}」` : '题目已保存到题库');
       } else {
         setError(result.error);
       }
@@ -115,6 +121,9 @@ export function QuestionModal({ open, onClose, onDone }: BaseModalProps) {
       }
     >
       <form id="question-form" className="question-form" onSubmit={handleSubmit} noValidate>
+        <p className="question-target">
+          添加到题组：<strong>{groupName ?? '当前题组'}</strong>
+        </p>
         <label className="field">
           <span className="field-label">
             题目内容

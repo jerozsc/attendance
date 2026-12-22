@@ -37,11 +37,28 @@ export function createQuestion(
   content: string,
   options: { key: OptionKey; text: string }[],
   correctOption: OptionKey,
+  groupId: string | null = null,
 ): Promise<HostDashboard> {
   return hostRpc<HostDashboard>('host_create_question', {
     p_content: content,
     p_options: options,
     p_correct: correctOption,
+    p_group_id: groupId,
+  });
+}
+
+export function createGroup(name: string): Promise<HostDashboard> {
+  return hostRpc<HostDashboard>('host_create_group', { p_name: name });
+}
+
+export function deleteGroup(groupId: string): Promise<HostDashboard> {
+  return hostRpc<HostDashboard>('host_delete_group', { p_group_id: groupId });
+}
+
+export function setQuestionGroup(questionId: string, groupId: string): Promise<HostDashboard> {
+  return hostRpc<HostDashboard>('host_set_question_group', {
+    p_question_id: questionId,
+    p_group_id: groupId,
   });
 }
 

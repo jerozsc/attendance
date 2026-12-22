@@ -112,6 +112,7 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
 
   let state1 = await state(1);
   assert.equal(state1.activity.status, 'waiting');
+  assert.equal(state1.registration_open, true, 'new registrations are allowed before the round starts');
   assert.equal(state1.question, null);
   assert.equal(state1.me.employee_no, 'E001');
   await asUser(db, '');
@@ -122,6 +123,16 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
   assert.equal(dashboard.activity.current_question_id, q1.id);
   assert.equal(dashboard.activity.revealed_at, null);
   assert.equal(dashboard.questions.find((q) => q.id === q1.id).round_position, 1, 'first published question of a round is number 1');
+  const spectatorState = await state(6);
+  assert.equal(spectatorState.me, null);
+  assert.equal(spectatorState.registration_open, false, 'registration closes once this round starts');
+  assert.equal(spectatorState.question.id, q1.id, 'unregistered visitors can still watch the current question');
+  assert.equal('correct_option' in spectatorState.question, false, 'spectators do not receive the answer before reveal');
+  await asUser(db, U(6));
+  await assert.rejects(
+    () => call(db, 'select public.register_participant($1, $2, $3) as result', ['研发部', '迟到者', 'E006']),
+    /本轮答题已经开始/,
+  );
   const end = new Date(dashboard.activity.countdown_end).getTime();
   assert.ok(end > Date.now() + 10_000 && end < Date.now() + 20_000, 'deadline uses the stored 15 seconds');
   await assert.rejects(() => host('host_publish_question', secret, q2.id), /尚未公布答案/);
@@ -276,7 +287,7 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
   await assert.rejects(() => register(1, '研发部', '张三', 'E009'), /当前会话已登记工号 E001/);
   const oldParticipantId = resetState1.me.id;
   await asUser(db, U(6));
-  await assert.rejects(() => call(db, 'select public.register_participant($1, $2, $3) as result', ['研发部', '冒名者', 'E001']), /请核对部门与姓名/);
+  await assert.rejects(() => call(db, 'select public.register_participant($1, $2, $3) as result', ['研发部', '冒名者', 'E001']), /请填写原部门与姓名/);
   await asUser(db, U(6));
   const resumed = await call(db, 'select public.register_participant($1, $2, $3) as result', ['研发部', '张三', 'E001']);
   assert.equal(resumed.id, oldParticipantId);
@@ -287,17 +298,17 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
   assert.equal(resumedState.me.revive_cards, 2);
   assert.equal(resumedState.me.eliminated, false);
 
-  // Initializing starts a new round: every bank question may be published again, and numbering restarts at 1.
+  // Initializing starts a new round: questions may be published again, and numbering restarts at 1.
   await host('host_reset_activity', secret);
-  dashboard = await host('host_publish_question', secret, q2.id);
+  dashboard = await host('host_publish_question', secret, q1.id);
   assert.equal(dashboard.activity.status, 'counting');
-  assert.equal(typeof dashboard.questions.find((q) => q.id === q2.id).published_at, 'string');
-  assert.equal(dashboard.questions.find((q) => q.id === q2.id).round_position, 1, 'question 2 of the bank is question 1 of the new round');
+  assert.equal(typeof dashboard.questions.find((q) => q.id === q1.id).published_at, 'string');
+  assert.equal(dashboard.questions.find((q) => q.id === q1.id).round_position, 1, 'the first published question of the new round is number 1');
   const newRoundState = await state(6);
-  assert.equal(newRoundState.question.id, q2.id);
+  assert.equal(newRoundState.question.id, q1.id);
   assert.equal(newRoundState.question.position, 1, 'participant numbering restarts at 1 after reset');
   assert.equal(newRoundState.question.total_questions, 3);
-  await assert.rejects(() => host('host_publish_question', secret, q2.id), /已经发布过，不能重复发布/);
+  await assert.rejects(() => host('host_publish_question', secret, q1.id), /已经发布过，不能重复发布/);
 
   // Database privileges: anon/authenticated cannot touch tables directly.
   await asUser(db, U(3));
@@ -308,6 +319,8 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
   await assert.rejects(() => db.query('select * from public.answers'), /permission denied/i);
   await assert.rejects(() => db.query('select * from public.answer_drafts'), /permission denied/i);
   await assert.rejects(() => db.query('select * from public.revive_uses'), /permission denied/i);
+  await assert.rejects(() => db.query('select * from public.participant_devices'), /permission denied/i);
+  await assert.rejects(() => db.query('select * from public.question_groups'), /permission denied/i);
   await assert.rejects(() => db.query('select * from public.participants'), /permission denied/i);
   const watchable = await db.query('select status from public.activities where id = 1');
   assert.equal(watchable.rows.length, 1, 'authenticated participants may watch only public activity state');
@@ -364,13 +377,14 @@ test('saved selections auto-finalize at the deadline and publishing is one-time'
   let dashboard = await host('host_create_question', secret, '自动交卷测试：正确答案是 B？', JSON.stringify(options), 'B');
   const q1 = dashboard.questions[0];
   assert.equal(q1.published_at, null, 'new question starts unpublished');
-  dashboard = await host('host_publish_question', secret, q1.id);
-  assert.equal(typeof dashboard.questions[0].published_at, 'string', 'publish marks the question');
-  assert.equal(dashboard.questions[0].round_position, 1);
 
   await register(1, '研发部', '甲', 'D001');
   await register(2, '研发部', '乙', 'D002');
   await register(3, '研发部', '丙', 'D003');
+
+  dashboard = await host('host_publish_question', secret, q1.id);
+  assert.equal(typeof dashboard.questions[0].published_at, 'string', 'publish marks the question');
+  assert.equal(dashboard.questions[0].round_position, 1);
 
   // First click A, then click C: the last selected option wins, without pressing submit.
   await selectOption(1, q1.id, 'A');
@@ -452,7 +466,10 @@ test('saved selections auto-finalize at the deadline and publishing is one-time'
   assert.equal(dashboard.questions[0].round_position, null);
 
   // A brand-new question can be published, selected (last wins) and then submitted explicitly.
-  dashboard = await host('host_create_question', secret, '提交测试：正确答案是 A？', JSON.stringify(options), 'A');
+  dashboard = await host('host_create_group', secret, '第二组');
+  const group2 = dashboard.groups.find((group) => group.name === '第二组');
+  assert.ok(group2);
+  dashboard = await host('host_create_question', secret, '提交测试：正确答案是 A？', JSON.stringify(options), 'A', group2.id);
   const q2 = dashboard.questions.find((q) => q.content.startsWith('提交测试'));
   assert.equal(q2.published_at, null);
   dashboard = await host('host_publish_question', secret, q2.id);
@@ -630,7 +647,9 @@ test('host round settlement counts revive-card passes and splits the prize pool 
   assert.equal(rebroadcastState.settlement.settled_at >= participantState.settlement.settled_at, true);
 
   // Publishing a new question closes the previous settlement; resetting also clears it.
-  dashboard = await host('host_create_question', secret, '结算后新题（正确 A）', JSON.stringify(options), 'A');
+  dashboard = await host('host_create_group', secret, '结算后新题组');
+  const extraGroup = dashboard.groups.find((group) => group.name === '结算后新题组');
+  dashboard = await host('host_create_question', secret, '结算后新题（正确 A）', JSON.stringify(options), 'A', extraGroup.id);
   const q4 = dashboard.questions.find((q) => q.content.startsWith('结算后新题'));
   await host('host_publish_question', secret, q4.id);
   participantState = await state(1);
@@ -654,6 +673,158 @@ test('host round settlement counts revive-card passes and splits the prize pool 
   await db.exec('set role authenticated');
   await assert.rejects(() => db.query("select public.host_round_summary('x') as result"), /permission denied/i);
   await db.exec('reset role');
+
+  await db.close();
+});
+
+test('device tokens restore registered participants and new registration closes once a round starts', { skip: !secret && 'HOST_DB_SECRET / .env.local not available' }, async () => {
+  assert.ok(secret, 'HOST_DB_SECRET is required');
+  const db = new PGlite();
+  const options = [{ key: 'A', text: '选项一' }, { key: 'B', text: '选项二' }];
+  await db.exec(`
+    create role anon nologin;
+    create role authenticated nologin;
+    create schema auth;
+    create table auth.users (id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$
+      select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+    $$;
+    insert into auth.users (id) values ('${U(1)}'), ('${U(2)}'), ('${U(3)}');
+  `);
+  for (const file of migrationFiles()) {
+    await db.exec(fs.readFileSync(new URL(file, migrationsDir), 'utf8'));
+  }
+
+  const host = (fn, ...params) => call(db, `select public.${fn}(${params.map((_, i) => `$${i + 1}`).join(', ')}) as result`, params);
+  const state = async (n) => { await asUser(db, U(n)); return call(db, 'select public.get_play_state() as result'); };
+  const register = async (n, dept, name, no, token = null) => {
+    await asUser(db, U(n));
+    return call(db, 'select public.register_participant($1, $2, $3, $4) as result', [dept, name, no, token]);
+  };
+
+  const phoneToken = 'phone-device-token-11111111111111111111111111111111';
+  const first = await register(1, '研发部', '甲', 'R001', phoneToken);
+  assert.equal((await state(1)).me.id, first.id);
+  assert.equal((await state(1)).registration_open, true, 'new registration is open while waiting');
+  const stored = (await db.query('select token_hash from public.participant_devices')).rows;
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].token_hash.length, 64);
+  assert.notEqual(stored[0].token_hash, phoneToken, 'only the device-token hash is stored');
+  const legacyToken = 'legacy-device-token-55555555555555555555555555555555';
+  await asUser(db, U(1));
+  assert.equal(await call(db, 'select public.remember_participant($1) as result', [legacyToken]), true, 'an already bound browser can seed a token after upgrading');
+  const storedAfterRemember = (await db.query('select token_hash from public.participant_devices')).rows;
+  assert.equal(storedAfterRemember.length, 2);
+  assert.equal(storedAfterRemember.every((row) => row.token_hash.length === 64), true);
+
+  let dashboard = await host('host_create_question', secret, '开题后禁止新登记', JSON.stringify(options), 'A');
+  const q1 = dashboard.questions[0];
+  await host('host_publish_question', secret, q1.id);
+
+  // A new anonymous session with no device token cannot create a new participant mid-round.
+  let spectator = await state(2);
+  assert.equal(spectator.me, null);
+  assert.equal(spectator.registration_open, false);
+  assert.equal(spectator.question.id, q1.id, 'unregistered visitors still see the current question');
+  assert.equal('correct_option' in spectator.question, false, 'spectators never see the answer before reveal');
+  await asUser(db, U(2));
+  await assert.rejects(
+    () => call(db, 'select public.register_participant($1, $2, $3, $4) as result', ['市场部', '迟到者', 'R002', 'late-device-token-22222222222222222222222222222222']),
+    /本轮答题已经开始/,
+  );
+  await asUser(db, U(2));
+  assert.equal(await call(db, 'select public.resume_participant($1) as result', ['unknown-device-token-33333333333333333333333333333333']), null);
+  assert.equal(await call(db, 'select public.remember_participant($1) as result', ['unbound-device-token-44444444444444444444444444444444']), false, 'an unbound visitor cannot create a remember token mid-round');
+
+  // The remembered device token rebinds the already-registered participant to a fresh auth session.
+  await asUser(db, U(3));
+  const resumed = await call(db, 'select public.resume_participant($1) as result', [legacyToken]);
+  assert.equal(resumed.id, first.id);
+  assert.equal(resumed.employee_no, 'R001');
+  const resumedState = await state(3);
+  assert.equal(resumedState.me.id, first.id);
+  assert.equal(resumedState.me.eliminated, false);
+  await asUser(db, U(1));
+  assert.equal((await call(db, 'select public.get_play_state() as result')).me, null, 'the old session loses the binding after resume');
+  assert.equal((await db.query('select count(*)::int as n from public.participants')).rows[0].n, 1, 'resuming never creates a duplicate participant');
+
+  // Waiting for the next round opens registration again.
+  await host('host_reset_activity', secret);
+  assert.equal((await state(2)).registration_open, true);
+  const late = await register(2, '市场部', '乙', 'R002');
+  assert.equal((await state(2)).me.id, late.id);
+
+  await db.close();
+});
+
+test('question groups order questions and sequential publishing waits for the previous reveal', { skip: !secret && 'HOST_DB_SECRET / .env.local not available' }, async () => {
+  assert.ok(secret, 'HOST_DB_SECRET is required');
+  const db = new PGlite();
+  const options = [{ key: 'A', text: '选项一' }, { key: 'B', text: '选项二' }];
+  await db.exec(`
+    create role anon nologin;
+    create role authenticated nologin;
+    create schema auth;
+    create table auth.users (id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$
+      select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+    $$;
+  `);
+  for (const file of migrationFiles()) {
+    await db.exec(fs.readFileSync(new URL(file, migrationsDir), 'utf8'));
+  }
+  const host = (fn, ...params) => call(db, `select public.${fn}(${params.map((_, i) => `$${i + 1}`).join(', ')}) as result`, params);
+
+  let dashboard = await host('host_dashboard', secret);
+  assert.equal(dashboard.groups.length, 1);
+  const defaultGroup = dashboard.groups[0];
+  assert.equal(defaultGroup.name, '默认题组');
+
+  dashboard = await host('host_create_group', secret, '第二轮题组');
+  const groupB = dashboard.groups.find((group) => group.name === '第二轮题组');
+  assert.ok(groupB);
+  await assert.rejects(() => host('host_create_group', secret, '第二轮题组'), /题组名称已存在/);
+
+  dashboard = await host('host_create_question', secret, '题组 A 第一题', JSON.stringify(options), 'A', defaultGroup.id);
+  dashboard = await host('host_create_question', secret, '题组 A 第二题', JSON.stringify(options), 'A', defaultGroup.id);
+  dashboard = await host('host_create_question', secret, '题组 A 第三题', JSON.stringify(options), 'A', defaultGroup.id);
+  const [a1, a2, a3] = dashboard.questions.filter((q) => q.content.startsWith('题组 A'));
+  assert.equal(dashboard.groups.find((g) => g.id === defaultGroup.id).question_count, 3);
+
+  dashboard = await host('host_create_question', secret, '题组 B 第一题', JSON.stringify(options), 'A', groupB.id);
+  const b1 = dashboard.questions.find((q) => q.content === '题组 B 第一题');
+  assert.equal(b1.group_id, groupB.id);
+
+  await assert.rejects(() => host('host_publish_question', secret, a2.id), /上一道题/);
+  await assert.rejects(() => host('host_publish_question', secret, a3.id), /上一道题/);
+
+  dashboard = await host('host_publish_question', secret, a1.id);
+  assert.equal(dashboard.activity.status, 'counting');
+  // While the previous question is counting, the next one is disabled server-side.
+  await assert.rejects(() => host('host_publish_question', secret, a2.id), /尚未公布答案/);
+  dashboard = await host('host_reveal_answer', secret);
+  dashboard = await host('host_publish_question', secret, a2.id);
+  assert.equal(dashboard.questions.find((q) => q.id === a2.id).round_position, 2);
+  await assert.rejects(() => host('host_publish_question', secret, a3.id), /尚未公布答案/);
+  // A new group may start at its own first question once no question is counting.
+  dashboard = await host('host_reveal_answer', secret);
+  dashboard = await host('host_publish_question', secret, b1.id);
+  assert.equal(dashboard.activity.current_question_id, b1.id);
+  dashboard = await host('host_reveal_answer', secret);
+  dashboard = await host('host_publish_question', secret, a3.id);
+  assert.equal(dashboard.activity.current_question_id, a3.id);
+
+  // Moving questions is blocked once the round has started.
+  await assert.rejects(() => host('host_set_question_group', secret, a3.id, groupB.id), /本轮已经开始/);
+
+  await host('host_reset_activity', secret);
+  dashboard = await host('host_set_question_group', secret, a3.id, groupB.id);
+  assert.equal(dashboard.questions.find((q) => q.id === a3.id).group_id, groupB.id, 'groups can be reorganised between rounds');
+  await assert.rejects(() => host('host_delete_group', secret, groupB.id), /还有题目/);
+  dashboard = await host('host_create_group', secret, '空题组');
+  const emptyGroup = dashboard.groups.find((g) => g.name === '空题组');
+  dashboard = await host('host_delete_group', secret, emptyGroup.id);
+  assert.equal(dashboard.groups.some((group) => group.id === emptyGroup.id), false);
 
   await db.close();
 });
@@ -682,10 +853,19 @@ test('upgrading an existing database marks pre-existing questions published exac
   }
   assert.equal((await db.query("select published_at from public.questions where id = $1", [U(1)])).rows[0].published_at instanceof Date, true);
 
-  // A question inserted after the upgrade is not touched when the migration is run again.
-  await db.query("insert into public.questions (id, content, options) values ($1, '升级后的新题', '[{\"key\":\"A\",\"text\":\"一\"}]')", [U(2)]);
+  // A question added through the current host API is not touched when the latest migration is run again.
+  let upgradedDashboard = await call(db, 'select public.host_create_question($1, $2, $3, $4) as result', [
+    secret,
+    '升级后的新题',
+    JSON.stringify([{ key: 'A', text: '一' }]),
+    'A',
+  ]);
+  const upgradedQuestion = upgradedDashboard.questions.find((question) => question.content === '升级后的新题');
+  assert.equal(upgradedQuestion.published_at, null);
+  assert.equal(typeof upgradedQuestion.group_id, 'string', 'questions added after the upgrade join the default group');
   await db.exec(fs.readFileSync(new URL(files.at(-1), migrationsDir), 'utf8'));
-  assert.equal((await db.query('select published_at from public.questions where id = $1', [U(2)])).rows[0].published_at, null);
+  upgradedDashboard = await call(db, 'select public.host_dashboard($1) as result', [secret]);
+  assert.equal(upgradedDashboard.questions.find((question) => question.id === upgradedQuestion.id).published_at, null);
   await db.close();
 });
 

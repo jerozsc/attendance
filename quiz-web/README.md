@@ -12,11 +12,11 @@
 | 规则测试、管理员鉴权测试、数据库函数测试（嵌入式 Postgres） | 全部通过 |
 | 桌面/平板/手机 390、320 宽度 UI 验收、倒计时与弹窗交互 | 通过 |
 | 主持人登录真实浏览器验收（固定账号 + HttpOnly 会话） | 通过 |
-| 把迁移应用到 **你的 Supabase 云项目** | 初始迁移已执行；**还需运行最新 `.txt` 补丁 `20261221007000_broadcast_round_settlement.txt`** |
+| 把迁移应用到 **你的 Supabase 云项目** | 初始迁移已执行；**还需运行最新 `.txt` 补丁 `20261221008000_device_resume_registration_window_groups.txt`** |
 | 开启 Supabase `Anonymous Sign-Ins` | 已开启（`anonymous_users = true`） |
 | Vercel 部署 / GitHub 推送 | 代码和步骤已准备，按你的要求未推送、未改动线上 |
 
-云端数据库表和匿名登录已经就绪。最新补丁让主持人点击「结算本轮」后，**所有答题端实时弹出同一份结算结果**；同时包含「全部通关含复活卡通过者」、本轮金额平分、初始化即结束本场并开启新一轮、题序从第 1 题重新开始、同一轮已发布不可重发、选中即保存草稿、倒计时结束自动交卷等全部最终逻辑。不会清空题库。
+云端数据库表和匿名登录已经就绪。最新补丁新增设备自动进入（登记一次后下次免登记）、新一轮开始后关闭新登记（未登记者只读观赛）、题库分组和同组逐题公布限制；同时保留全部通关含复活卡通过者、平分本轮金额、结算广播、初始化重置等全部规则。不会清空题库。
 
 ## Supabase 配置与规则更新
 
@@ -24,8 +24,8 @@
 
 打开 Supabase 控制台 → 你的项目 → **SQL Editor** → New query → 把对应文件的**全部内容**粘贴进去并 Run：
 
-- **已经建过表的库（你现在的情况）**：直接运行最新的 [20261221007000_broadcast_round_settlement.txt](supabase/migrations/20261221007000_broadcast_round_settlement.txt)。这是包含全部最新函数定义的聚合补丁（已含 01000～06000 的最终版），新增 `settled_at` 结算广播状态和 `host_settle_round`。文件是 `.txt` 纯文本，整段复制到 SQL Editor 运行即可；重复运行安全。
-- **全新数据库**：先运行基础结构 [20261221000000_quiz_schema.sql](supabase/migrations/20261221000000_quiz_schema.sql)，再运行最新的 [20261221007000_broadcast_round_settlement.txt](supabase/migrations/20261221007000_broadcast_round_settlement.txt)（最新补丁已包含 01000～06000 的最终函数）。
+- **已经建过表的库（你现在的情况）**：直接运行最新的 [20261221008000_device_resume_registration_window_groups.txt](supabase/migrations/20261221008000_device_resume_registration_window_groups.txt)。这是包含全部最新函数定义的聚合补丁（已含 01000～07000 的最终版）。**必须先运行它再使用新版页面**；旧题会自动归入「默认题组」。文件是 `.txt` 纯文本，整段复制到 SQL Editor 运行即可；重复运行安全。
+- **全新数据库**：先运行基础结构 [20261221000000_quiz_schema.sql](supabase/migrations/20261221000000_quiz_schema.sql)，再运行最新的 [20261221008000_device_resume_registration_window_groups.txt](supabase/migrations/20261221008000_device_resume_registration_window_groups.txt)（最新补丁已包含 01000～07000 的最终函数）。
 
 > 首次给旧库添加 `published_at` 字段时，会把当时已有的题目标记为「已发布」（无法追溯历史）；**初始化一次活动后这些标记就会全部清除**，之后所有题库题目都可以重新发布。以后新增的 SQL 补丁统一用 `.txt` 方便复制。
 
@@ -48,9 +48,11 @@ Supabase 控制台 → **Authentication → Sign In / Providers**（新版界面
 ### 主持人端 `/quiz/host/`（需登录）
 
 - 固定单管理员账号密码登录，**不开放注册**；会话为 HttpOnly、SameSite=Lax 的 HMAC 签名 Cookie，8 小时过期。
-- 添加题目：题目内容 + A–D 四个选项，空选项自动剔除，至少一个有效选项；正确答案必须来自已填写的选项。
+- 题库与题组：右侧「题库」按钮打开题库管理，可新建/选择/删除空题组、把题目移动到其他题组、向当前题组添加题目；下方题目列表只显示当前选中的题组，旧题自动归入默认题组。一轮开始后题组归属不可移动，初始化后再调整。
+- 添加题目：题目内容 + A–D 四个选项，空选项自动剔除，至少一个有效选项；正确答案必须来自已填写的选项。工具栏「添加题目」会添加到当前选中的题组。
 - 删除题目（当前题目使用中禁用，避免活动指向不存在的题）；删除会同时清掉该题答题记录，有确认弹窗。
 - 发布题目：**同一时间仅一道当前题、一场全局活动**；发布后数据库按 `now() + duration_seconds` 写入截止时间。**同一轮内每道题只能发布一次**：公布答案后仍不能重复发布，并显示「已发布」标记；**初始化活动后所有已发布标记清空，题库里的题下一轮可以重新发布**。
+- 同组逐题公布：每个题组内按题目创建顺序进行。只有该组最靠前的未发布题目可以发布；上一道已发布但尚未公布答案时下一道按钮禁用，公布答案后才开放。数据库同样拒绝跳题发布。
 - 题序按**本轮发布顺序**计算：本轮第一道发布的题是第 1 题，第二道是第 2 题；初始化结束后下一轮重新从第 1 题开始，不沿用上一轮的序号。例如题库顺序第 4 题在本轮最先发布，页面也显示第 1 题。
 - 设置答题时间：5–120 秒，预设 5/10/15/20/30/60；答题过程中修改只影响下一题。
 - 设置本轮金额：输入 0–1,000,000 元（最多两位小数）；本轮任意时候都可以修改，初始化后金额清零，下一轮开始前需重新设置。
@@ -63,7 +65,10 @@ Supabase 控制台 → **Authentication → Sign In / Providers**（新版界面
 ### 答题端 `/quiz/play/`
 
 - 匿名会话 + 填写**部门、姓名、工号**（与原小程序一致，不要求邮箱/手机号）。
-- 登记信息保存到数据库；刷新页面、关闭重开仍保持登录；同一浏览器退出后或换设备时，使用**相同的工号、部门、姓名**可接回原有记录、复活卡与资格（与小程序仅凭表单识别的行为一致）。
+- 设备自动进入：首次登记时浏览器会保存设备凭证（数据库只存 SHA-256 摘要）。以后刷新、关闭重开、甚至匿名登录过期，只要本机还在会自动恢复原身份，**不用再填一次登记表**。旧版已登记浏览器升级后仍登录着时会自动补发设备凭证。
+- 登记窗口：`waiting` 且本轮尚无已发布题目时开放登记；本轮一旦发布题目，未登记访客自动进入**观赛模式**，只能看题/答案/结算，不能作答也不能新登记。主持人初始化开启下一轮后，未登记访客重新可以登记；已登记人员靠设备凭证恢复，不占新登记名额。
+- 已登记但换了设备或清过浏览器数据的人：观赛页可点「已登记过？恢复身份」，填写原来的工号、部门、姓名；数据库核对到已登记记录才放行并重新发放设备凭证，全新工号本轮仍会被拒绝（返回观赛等待下一轮）。
+- 同一设备如需换另一位答题者，可点右上角「切换答题者」：会清除本机登记和设备凭证并退出当前身份，下一位需重新登记。普通关闭页面不等于切换，下次打开会自动进入当前身份。新设备/清过缓存的旧参与者可在登记开放时用原工号、部门、姓名恢复；开赛后未登记的新访客只能观赛。
 - 通过 Supabase Realtime 监听 `activities` 行更新，自动进入答题；实时连接断开时自动切到 2.5 秒轮询，恢复可见时也会刷新。
 - **选中即保存且不卡顿**：点击选项后界面**立即高亮并允许继续改选**，保存请求在后台按顺序发送；连续快速点击只保留最后一次，最终数据库草稿与界面一致，刷新页面也不会丢。点「确认提交」则立即把当前选项定为最终答案。
 - **到点自动交卷**：只选了选项但没点提交，倒计时到 0 时页面会调用数据库函数，把最后选中的选项自动转为最终答案，并显示「答案已提交」。如果页面当时不在线，主持人公布答案时也会先把所有已保存的草稿转为最终答案。真正「一个选项都没选」才算未作答。
@@ -124,7 +129,7 @@ npm run start        # http://localhost:3000/quiz/
 
 最终访问 `https://www.ytotsys.xyz/quiz/`，不新增域名、不改 DNS：
 
-- 现有主站项目保持仓库根目录，只把根 `vercel.json` 增加 `/quiz/:path*` 的 rewrite。
+- 现有主站项目保持仓库根目录，只把根 `vercel.json` 增加 `/quiz` 的 rewrite；因为主站启用了 `trailingSlash`，规则要显式覆盖 `/quiz`、`/quiz/` 和 `/quiz/(.*)`。
 - 用**同一个 GitHub 仓库**再建一个 Vercel 项目，Root Directory 设为 `quiz-web`，部署 Next.js 答题应用。
 - 把本机 `.env.local` 中 **6 个变量**加到第二个项目；`.env.local` 绝不上传 GitHub。
 - 第二个项目部署成功后，把它的 Production URL 填进根 `vercel.json` 的 rewrite 目标。
@@ -141,31 +146,34 @@ npm run start        # http://localhost:3000/quiz/
 
 | 表 | 用途 |
 |---|---|
-| `questions` | 题目与选项（不含正确答案）；`published_at` 记录本轮是否已发布，初始化活动时清空 |
+| `questions` | 题目与选项（不含正确答案）；`group_id` 所属题组；`published_at` 记录本轮是否已发布，初始化活动时清空 |
+| `question_groups` | 题库分组：名称、排序位置；每道题必须属于一个题组 |
 | `question_keys` | 每题正确答案，独立 RLS 保护 |
 | `activities` | 全局唯一一行（`id = 1`）：`status` waiting/counting/reviewing、当前题、截止时间、时长、公布时间 |
 | `participants` | 答题者：`auth_user_id`、工号、部门、姓名、剩余复活卡、是否失去资格 `eliminated` |
 | `answers` | 每人每题唯一一条答题记录：选择、对错（未公布不能读）、提交时间、公布时间 |
 | `answer_drafts` | 每人每题当前保存的选项草稿（未点提交前）；倒计时结束或公布时转入 `answers` |
+| `revive_uses` | 每题每人用复活卡通过的记录，用于结算与通关判断 |
+| `participant_devices` | 设备自动进入凭证的 SHA-256 摘要 → 对应答题者；不保存可复用凭证原文 |
 
 对外可调用的数据库函数：
 
-- 答题者（登录态）：`get_play_state()`、`register_participant()`、`save_selection(question_id, option)`、`submit_answer(question_id, option)`、`finalize_expired_answer()`、`get_my_history()`
-- 服务端主持人桥接：`host_dashboard()`、`host_create_question()`、`host_delete_question()`、`host_publish_question()`、`host_reveal_answer()`、`host_reset_activity()`、`host_set_duration()`、`host_set_revive_cards()`
+- 答题者（登录态）：`get_play_state()`、`register_participant(..., device_token)`、`resume_participant(device_token)`、`remember_participant(device_token)`、`save_selection(question_id, option)`、`submit_answer(question_id, option)`、`finalize_expired_answer()`、`get_my_history()`
+- 服务端主持人桥接：`host_dashboard()`、`host_create_question(..., group_id)`、`host_create_group()`、`host_delete_group()`、`host_set_question_group()`、`host_delete_question()`、`host_publish_question()`、`host_reveal_answer()`、`host_reset_activity()`、`host_set_duration()`、`host_set_revive_cards()`、`host_set_prize_pool()`、`host_settle_round()`
 
 ## 测试与验收
 
 ```powershell
 cd quiz-web
-npm test             # 规则(9) + 管理员鉴权 + 数据库规则/权限端到端(嵌入式 PostgreSQL)
+npm test             # 规则(10) + 管理员鉴权 + 数据库规则/权限端到端(7 组，嵌入式 PostgreSQL)
 npm run typecheck    # tsc --noEmit
 npm run build        # Next 生产构建
 ```
 
 - `tests/rules.test.mjs`：题目/选项/时间/复活卡边界、倒计时取整、百分比、本轮金额校验与格式化。
 - `tests/auth.test.mjs`：scrypt 管理员鉴权、Cookie 会话签名、篡改/过期/换密钥拒绝。
-- `tests/database.test.mjs`：使用 `@electric-sql/pglite` 在内存 PostgreSQL 里运行**同一份迁移与 RPC**，覆盖发布/提交/超时/公布/复活卡/淘汰/恢复/重置/换设备重登记/直接越权读取被拒等流程；另覆盖「选中覆盖、到点自动交卷、公布兜底交卷、同一轮已发布不可重发、初始化后清除标记并可重发、题序在新一轮重新从 1 开始、结算只返回全部通关者（含用复活卡通过者）、平分本轮金额、结算状态会广播给答题端、重置/发布新题清除结算、旧库升级标记」等新规则。**这是数据库规则已在 PostgreSQL 语义下验证的依据，但它不是你的云端 Supabase 实例。**
-- 使用真实 Chrome（`playwright-core` + 本机 Chrome）的 UI 验收已完成：首页/登录在 1440、390 宽度无横向溢出；主持人、答题中、公布结果在 1440/768/390/320 宽度无溢出、无页面报错；弹窗焦点、Esc 关闭、表单校验、倒计时递减、选项选中/提交按钮启停、统计高亮等交互通过。用网络模拟还验证了「结算状态刷新后答题端自动弹出、关闭后同一结算不重复弹出、主持人再次结算会重新弹出、系统开启减少动态效果时彩带和礼花仍播放」「保存延迟 750ms 时选项仍立即高亮且可继续选择，连续两次点击最终只保存最后一次」。临时夹具页面已从仓库删除，不包含在正式路由里。
+- `tests/database.test.mjs`：使用 `@electric-sql/pglite` 在内存 PostgreSQL 里运行**同一份迁移与 RPC**，覆盖发布/提交/超时/公布/复活卡/淘汰/恢复/重置/换设备重登记/直接越权读取被拒等流程；另覆盖「选中覆盖、到点自动交卷、公布兜底交卷、同一轮已发布不可重发、初始化后清除标记并可重发、题序在新一轮重新从 1 开始、结算只返回全部通关者（含用复活卡通过者）、平分本轮金额、结算状态会广播给答题端、设备凭证自动恢复且只存摘要、开赛后禁止新登记只可观赛、初始化后重新开放登记、题组顺序发布与跳题拦截、同组下一题等上一题公布、结算重置清除结算、旧库升级标记并归入默认题组」等新规则。**这是数据库规则已在 PostgreSQL 语义下验证的依据，但它不是你的云端 Supabase 实例。**
+- 使用真实 Chrome（`playwright-core` + 本机 Chrome）的 UI 验收已完成：首页/登录在 1440、390 宽度无横向溢出；主持人、答题中、公布结果在 1440/768/390/320 宽度无溢出、无页面报错；弹窗焦点、Esc 关闭、表单校验、倒计时递减、选项选中/提交按钮启停、统计高亮等交互通过。用网络模拟还验证了「结算状态刷新后答题端自动弹出、关闭后同一结算不重复弹出、主持人再次结算会重新弹出、系统开启减少动态效果时彩带和礼花仍播放」「保存延迟 750ms 时选项仍立即高亮且可继续选择，连续两次点击最终只保存最后一次」「无设备凭证的访客开赛后显示只读观赛页、无登记表单和作答按钮、仍可看题看答案和结算」「有效设备凭证自动恢复原身份不显示登记页」「首次登记自动生成并发送设备凭证」「旧版已登录浏览器自动补发设备凭证」「主持人舞台缩短、右侧题库按钮打开分组管理、切换题组只显示该组题目、后一道题按钮在上一题公布前禁用、桌面和手机弹窗不溢出」。临时夹具页面已从仓库删除，不包含在正式路由里。
 - 可选冒烟：`node tests/ui-smoke.mjs`（先 `npm run start -- -p 3100`，并设置 `SMOKE_ADMIN_USERNAME`、`SMOKE_ADMIN_PASSWORD`；不设置则跳过登录部分，不会在仓库里硬编码密码）。
 
 ## 与原小程序的差异 / 未迁移

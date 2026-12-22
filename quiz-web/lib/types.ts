@@ -9,6 +9,7 @@ export interface QuestionOption {
 
 export interface HostQuestion {
   id: string;
+  group_id: string;
   content: string;
   options: QuestionOption[];
   correct_option: OptionKey;
@@ -17,6 +18,13 @@ export interface HostQuestion {
   round_position: number | null;
   answer_count: number;
   correct_count: number;
+}
+
+export interface HostGroup {
+  id: string;
+  name: string;
+  position: number;
+  question_count: number;
 }
 
 export interface HostActivity {
@@ -32,6 +40,7 @@ export interface HostActivity {
 export interface HostDashboard {
   server_now: string;
   activity: HostActivity;
+  groups: HostGroup[];
   questions: HostQuestion[];
 }
 
@@ -103,6 +112,7 @@ export interface PlayState {
   my_selection: PlaySelection | null;
   review: PlayReview | null;
   settlement: PlaySettlement | null;
+  registration_open: boolean;
 }
 
 export interface HistoryRecord {
