@@ -2,8 +2,16 @@
   "trailingSlash": true,
   "rewrites": [
     {
-      "source": "/quiz/:path*",
-      "destination": "https://attendance-quiz.vercel.app/quiz/:path*"
+      "source": "/quiz",
+      "destination": "https://attendance-quiz.vercel.app/quiz/"
+    },
+    {
+      "source": "/quiz/",
+      "destination": "https://attendance-quiz.vercel.app/quiz/"
+    },
+    {
+      "source": "/quiz/(.*)",
+      "destination": "https://attendance-quiz.vercel.app/quiz/$1"
     }
   ]
 }
