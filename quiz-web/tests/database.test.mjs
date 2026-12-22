@@ -118,6 +118,10 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
   await asUser(db, '');
   await assert.rejects(() => call(db, 'select public.get_play_state() as result'), /请先建立答题会话/);
 
+  await assert.rejects(() => host('host_publish_question', secret, q1.id), /请先设置本轮金额/);
+  dashboard = await host('host_set_prize_pool', secret, 50);
+  assert.equal(dashboard.activity.prize_configured, true);
+  assert.equal(Number(dashboard.activity.prize_pool), 50);
   dashboard = await host('host_publish_question', secret, q1.id);
   assert.equal(dashboard.activity.status, 'counting');
   assert.equal(dashboard.activity.current_question_id, q1.id);
@@ -278,6 +282,8 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
   assert.equal(dashboard.questions.every((q) => q.answer_count === 0 && q.correct_count === 0), true);
   assert.equal(dashboard.questions.every((q) => q.published_at === null), true, 'reset clears published labels for the next round');
   assert.equal(dashboard.questions.every((q) => q.round_position === null), true, 'reset clears round-relative numbering');
+  assert.equal(dashboard.activity.prize_configured, false, 'reset requires the next round prize to be set again');
+  assert.equal(Number(dashboard.activity.prize_pool), 0);
   const resetState1 = await state(1);
   assert.equal(resetState1.me.eliminated, false);
   assert.equal(resetState1.me.revive_cards, 2, 'remaining cards survive reset');
@@ -300,6 +306,7 @@ test('quiz schema, rules and API guards work end to end', { skip: !secret && 'HO
 
   // Initializing starts a new round: questions may be published again, and numbering restarts at 1.
   await host('host_reset_activity', secret);
+  await host('host_set_prize_pool', secret, 50);
   dashboard = await host('host_publish_question', secret, q1.id);
   assert.equal(dashboard.activity.status, 'counting');
   assert.equal(typeof dashboard.questions.find((q) => q.id === q1.id).published_at, 'string');
@@ -382,6 +389,8 @@ test('saved selections auto-finalize at the deadline and publishing is one-time'
   await register(2, '研发部', '乙', 'D002');
   await register(3, '研发部', '丙', 'D003');
 
+  await assert.rejects(() => host('host_publish_question', secret, q1.id), /请先设置本轮金额/);
+  dashboard = await host('host_set_prize_pool', secret, 25);
   dashboard = await host('host_publish_question', secret, q1.id);
   assert.equal(typeof dashboard.questions[0].published_at, 'string', 'publish marks the question');
   assert.equal(dashboard.questions[0].round_position, 1);
@@ -454,6 +463,7 @@ test('saved selections auto-finalize at the deadline and publishing is one-time'
   assert.equal(dashboard.questions[0].round_position, null, 'reset clears round numbering');
   assert.equal((await db.query('select count(*)::int as n from public.answer_drafts')).rows[0].n, 0);
   assert.equal((await db.query('select count(*)::int as n from public.answers')).rows[0].n, 0);
+  dashboard = await host('host_set_prize_pool', secret, 25);
   dashboard = await host('host_publish_question', secret, q1.id);
   assert.equal(dashboard.activity.status, 'counting', 'a question from the previous round can be published again');
   assert.equal(typeof dashboard.questions[0].published_at, 'string');
@@ -464,6 +474,7 @@ test('saved selections auto-finalize at the deadline and publishing is one-time'
   dashboard = await host('host_reset_activity', secret);
   assert.equal(dashboard.questions[0].published_at, null);
   assert.equal(dashboard.questions[0].round_position, null);
+  dashboard = await host('host_set_prize_pool', secret, 25);
 
   // A brand-new question can be published, selected (last wins) and then submitted explicitly.
   dashboard = await host('host_create_group', secret, '第二组');
@@ -719,6 +730,7 @@ test('device tokens restore registered participants and new registration closes 
 
   let dashboard = await host('host_create_question', secret, '开题后禁止新登记', JSON.stringify(options), 'A');
   const q1 = dashboard.questions[0];
+  await host('host_set_prize_pool', secret, 50);
   await host('host_publish_question', secret, q1.id);
 
   // A new anonymous session with no device token cannot create a new participant mid-round.
@@ -795,16 +807,38 @@ test('question groups order questions and sequential publishing waits for the pr
   const b1 = dashboard.questions.find((q) => q.content === '题组 B 第一题');
   assert.equal(b1.group_id, groupB.id);
 
+  // Questions can be edited in the bank before they are published.
+  const revisedOptions = [{ key: 'A', text: '修改后的 A' }, { key: 'B', text: '修改后的 B' }];
+  dashboard = await host('host_update_question', secret, a2.id, '题组 A 第二题（已修改）', JSON.stringify(revisedOptions), 'B', defaultGroup.id);
+  let editedA2 = dashboard.questions.find((q) => q.id === a2.id);
+  assert.equal(editedA2.content, '题组 A 第二题（已修改）');
+  assert.equal(editedA2.correct_option, 'B');
+  assert.deepEqual(editedA2.options, revisedOptions);
+  await assert.rejects(
+    () => host('host_update_question', secret, a2.id, '坏题', JSON.stringify(revisedOptions), 'D', defaultGroup.id),
+    /正确答案必须是已填写的选项之一/,
+  );
+
+  await assert.rejects(() => host('host_publish_question', secret, a1.id), /请先设置本轮金额/);
+  await host('host_set_prize_pool', secret, 50);
   await assert.rejects(() => host('host_publish_question', secret, a2.id), /上一道题/);
   await assert.rejects(() => host('host_publish_question', secret, a3.id), /上一道题/);
 
   dashboard = await host('host_publish_question', secret, a1.id);
   assert.equal(dashboard.activity.status, 'counting');
+  await assert.rejects(
+    () => host('host_update_question', secret, a1.id, '不能改当前题', JSON.stringify(revisedOptions), 'A', defaultGroup.id),
+    /当前题目使用中/,
+  );
   // While the previous question is counting, the next one is disabled server-side.
   await assert.rejects(() => host('host_publish_question', secret, a2.id), /尚未公布答案/);
   dashboard = await host('host_reveal_answer', secret);
   dashboard = await host('host_publish_question', secret, a2.id);
   assert.equal(dashboard.questions.find((q) => q.id === a2.id).round_position, 2);
+  await assert.rejects(
+    () => host('host_update_question', secret, a1.id, '不能改已发布题', JSON.stringify(revisedOptions), 'A', defaultGroup.id),
+    /本轮已发布的题目不能修改/,
+  );
   await assert.rejects(() => host('host_publish_question', secret, a3.id), /尚未公布答案/);
   // A new group may start at its own first question once no question is counting.
   dashboard = await host('host_reveal_answer', secret);

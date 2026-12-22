@@ -61,6 +61,8 @@ export function AnswerRoom({ state, sync, onSubmit, onSelectOption, onFinalizeEx
   const [finalizing, setFinalizing] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const choiceSeq = useRef(0);
+  const panelRef = useRef<HTMLElement>(null);
+  const timeUpKeyRef = useRef<string | null>(null);
   const [dismissedSettlementAt, setDismissedSettlementAt] = useState<string | null>(null);
 
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -79,8 +81,45 @@ export function AnswerRoom({ state, sync, onSubmit, onSelectOption, onFinalizeEx
   const progress = status === 'counting'
     ? Math.max(0, Math.min(100, (remaining / Math.max(1, activity.duration_seconds)) * 100))
     : 0;
-
   const questionId = question?.id ?? null;
+
+  useEffect(() => {
+    if (status === 'counting' && remaining > 0) {
+      timeUpKeyRef.current = null;
+      return;
+    }
+    if (status !== 'counting' || remaining > 0 || !questionId) return;
+    if (timeUpKeyRef.current === questionId) return;
+    const questionKey = questionId;
+    timeUpKeyRef.current = questionKey;
+    let cancelled = false;
+    const animations: { cancel: () => unknown }[] = [];
+    void (async () => {
+      const { animate, stagger } = await import('animejs');
+      if (cancelled || !panelRef.current) return;
+      const dial = panelRef.current.querySelector<HTMLElement>('.answer-dial');
+      if (dial) {
+        animations.push(animate(dial, {
+          scale: [1, 1.08, 1],
+          rotate: [0, -4, 4, 0],
+          duration: 640,
+          ease: 'outQuad',
+        }));
+      }
+      animations.push(animate(panelRef.current.querySelectorAll('.answer-option'), {
+        opacity: [1, 0.55, 1],
+        y: [0, -3, 0],
+        duration: 520,
+        delay: stagger(45),
+        ease: 'outQuad',
+      }));
+    })();
+    return () => {
+      cancelled = true;
+      animations.forEach((animation) => animation.cancel());
+      if (timeUpKeyRef.current === questionKey) timeUpKeyRef.current = null;
+    };
+  }, [status, remaining, questionId]);
 
   useEffect(() => {
     choiceSeq.current += 1;
@@ -253,7 +292,7 @@ export function AnswerRoom({ state, sync, onSubmit, onSelectOption, onFinalizeEx
             <h1>正在同步题目</h1>
           </section>
         ) : (
-          <article className={`question-panel${status === 'reviewing' ? ' is-reviewed' : ''}`}>
+          <article ref={panelRef} className={`question-panel${status === 'reviewing' ? ' is-reviewed' : ''}`}>
             <div className="question-meta">
               <div className="question-number">
                 <span className="question-no">{formatQuestionNumber(question.position)}</span>

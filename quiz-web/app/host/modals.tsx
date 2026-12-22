@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Banknote, CircleAlert, Clock3, LoaderCircle, Plus, RotateCcw, Ticket, Trash2 } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import {
@@ -20,7 +20,7 @@ import {
   type OptionKey,
   type QuestionDraft,
 } from '@/lib/rules';
-import type { ActionResult, HostQuestion } from '@/lib/types';
+import type { ActionResult, HostGroup, HostQuestion } from '@/lib/types';
 import {
   createQuestionAction,
   deleteQuestionAction,
@@ -28,6 +28,7 @@ import {
   setDurationAction,
   setPrizePoolAction,
   setReviveCardsAction,
+  updateQuestionAction,
 } from './actions';
 
 interface BaseModalProps {
@@ -56,8 +57,27 @@ export function QuestionModal({
   onDone,
   groupId,
   groupName,
-}: BaseModalProps & { groupId: string | null; groupName?: string }) {
-  const [draft, setDraft] = useState<QuestionDraft>(emptyDraft);
+  question = null,
+  groups = [],
+  canRegroup = false,
+}: BaseModalProps & {
+  groupId: string | null;
+  groupName?: string;
+  question?: HostQuestion | null;
+  groups?: HostGroup[];
+  canRegroup?: boolean;
+}) {
+  const editing = Boolean(question);
+  const [draft, setDraft] = useState<QuestionDraft>(() => {
+    if (!question) return emptyDraft();
+    const texts = Object.fromEntries(question.options.map((option) => [option.key, option.text]));
+    return {
+      content: question.content,
+      options: (['A', 'B', 'C', 'D'] as OptionKey[]).map((key) => ({ key, text: texts[key] ?? '' })),
+      correctAnswer: question.correct_option,
+    };
+  });
+  const [selectedGroupId, setSelectedGroupId] = useState(question?.group_id ?? groupId ?? groups[0]?.id ?? '');
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
 
@@ -90,9 +110,19 @@ export function QuestionModal({
     setError('');
     setPending(true);
     try {
-      const result = await createQuestionAction(validation.value, groupId);
+      const targetGroupId = editing ? selectedGroupId : groupId;
+      const result = editing && question
+        ? await updateQuestionAction(question.id, validation.value, targetGroupId)
+        : await createQuestionAction(validation.value, targetGroupId);
       if (result.ok) {
-        onDone(result, groupName ? `题目已保存到「${groupName}」` : '题目已保存到题库');
+        onDone(
+          result,
+          editing
+            ? '题目已修改'
+            : groupName
+              ? `题目已保存到「${groupName}」`
+              : '题目已保存到题库',
+        );
       } else {
         setError(result.error);
       }
@@ -108,22 +138,42 @@ export function QuestionModal({
       open={open}
       onClose={onClose}
       busy={pending}
-      title="添加题目"
+      title={editing ? '修改题目' : '添加题目'}
       size="lg"
       footer={
         <>
           <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
           <button type="submit" form="question-form" className="btn btn-accent" disabled={pending}>
             {pending ? <Spinner /> : <Plus size={18} aria-hidden="true" />}
-            {pending ? '保存中…' : '保存题目'}
+            {pending ? '保存中…' : editing ? '保存修改' : '保存题目'}
           </button>
         </>
       }
     >
       <form id="question-form" className="question-form" onSubmit={handleSubmit} noValidate>
-        <p className="question-target">
-          添加到题组：<strong>{groupName ?? '当前题组'}</strong>
-        </p>
+        {editing ? (
+          <label className="field question-group-field">
+            <span className="field-label">所属题组</span>
+            <select
+              className="text-input"
+              value={selectedGroupId}
+              onChange={(event) => setSelectedGroupId(event.target.value)}
+              disabled={pending || !canRegroup}
+              title={!canRegroup ? '本轮已经开始或题目已发布，初始化下一轮后可调整题组' : undefined}
+            >
+              {groups.map((group) => (
+                <option key={group.id} value={group.id}>{group.name}</option>
+              ))}
+            </select>
+            {!canRegroup ? (
+              <span className="field-hint">本轮进行中，暂不能调整所属题组；初始化进入下一轮后可改。</span>
+            ) : null}
+          </label>
+        ) : (
+          <p className="question-target">
+            添加到题组：<strong>{groupName ?? '当前题组'}</strong>
+          </p>
+        )}
         <label className="field">
           <span className="field-label">
             题目内容
@@ -293,7 +343,13 @@ export function DurationModal({ open, onClose, onDone, current }: BaseModalProps
   );
 }
 
-export function PrizeModal({ open, onClose, onDone, current }: BaseModalProps & { current: number }) {
+export function PrizeModal({
+  open,
+  onClose,
+  onDone,
+  current,
+  initialRequired = false,
+}: BaseModalProps & { current: number; initialRequired?: boolean }) {
   const [value, setValue] = useState(String(current));
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -325,6 +381,7 @@ export function PrizeModal({ open, onClose, onDone, current }: BaseModalProps & 
       onClose={onClose}
       busy={pending}
       title="设置本轮金额"
+      subtitle={initialRequired ? '本轮已初始化，先设置金额再开始答题' : undefined}
       size="md"
       footer={
         <>
@@ -337,6 +394,12 @@ export function PrizeModal({ open, onClose, onDone, current }: BaseModalProps & 
       }
     >
       <form id="prize-form" className="stack-form" onSubmit={handleSubmit} noValidate>
+        {initialRequired ? (
+          <p className="prize-required-note" role="status">
+            <Banknote size={18} aria-hidden="true" />
+            <span>请先设置并保存本轮金额；保存后才能发布本轮题目。</span>
+          </p>
+        ) : null}
         <label className="field">
           <span className="field-label">本轮金额</span>
           <span className="input-with-suffix">
@@ -505,6 +568,39 @@ export function ReviveModal({ open, onClose, onDone }: BaseModalProps) {
 export function ResetModal({ open, onClose, onDone }: BaseModalProps) {
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const animations: { cancel: () => unknown }[] = [];
+    void (async () => {
+      const { animate, stagger } = await import('animejs');
+      if (cancelled || !dialogRef.current) return;
+      const root = dialogRef.current;
+      const mark = root.querySelector<HTMLElement>('.reset-hero-mark');
+      if (mark) {
+        animations.push(animate(mark, {
+          scale: [0.65, 1],
+          rotate: [-24, -3],
+          opacity: [0, 1],
+          duration: 560,
+          ease: 'outBack',
+        }));
+      }
+      animations.push(animate(root.querySelectorAll('.reset-impact-card, .reset-prize-callout'), {
+        opacity: [0, 1],
+        y: [12, 0],
+        duration: 420,
+        delay: stagger(70, { start: 130 }),
+        ease: 'outCubic',
+      }));
+    })();
+    return () => {
+      cancelled = true;
+      animations.forEach((animation) => animation.cancel());
+    };
+  }, [open]);
 
   async function confirm() {
     if (pending) return;
@@ -526,9 +622,8 @@ export function ResetModal({ open, onClose, onDone }: BaseModalProps) {
       open={open}
       onClose={onClose}
       busy={pending}
-      tone="danger"
       title="初始化本场活动"
-      size="md"
+      size="lg"
       footer={
         <>
           <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
@@ -539,14 +634,42 @@ export function ResetModal({ open, onClose, onDone }: BaseModalProps) {
         </>
       }
     >
-      <div className="confirm-body">
-        <div className="danger-seal" aria-hidden="true"><RotateCcw size={26} /></div>
-        <p className="confirm-lead">确定要重置所有答题状态吗？</p>
-        <ul className="effect-list">
-          <li>清空本场全部答题记录与已公布的结果</li>
-          <li>结束当前题目，倒计时立即停止</li>
-          <li>恢复所有答题者的答题资格</li>
-        </ul>
+      <div ref={dialogRef} className="reset-redesign">
+        <div className="reset-hero">
+          <div className="reset-hero-mark" aria-hidden="true"><RotateCcw size={28} /></div>
+          <div className="reset-hero-copy">
+            <span className="reset-eyebrow">新一轮准备</span>
+            <h3>结束本场，开启下一轮</h3>
+            <p>初始化后本场立即结束，所有答题者回到等待状态。</p>
+          </div>
+        </div>
+
+        <div className="reset-impact-grid">
+          <section className="reset-impact-card reset-impact-card--clear">
+            <h4><span className="reset-impact-dot" aria-hidden="true" />会清空</h4>
+            <ul>
+              <li>本场答题记录与已公布结果</li>
+              <li>当前题目和倒计时</li>
+              <li>本轮金额设置</li>
+            </ul>
+          </section>
+          <section className="reset-impact-card reset-impact-card--keep">
+            <h4><span className="reset-impact-dot" aria-hidden="true" />会保留</h4>
+            <ul>
+              <li>题库、题组与正确答案</li>
+              <li>答题时间设置与剩余复活卡</li>
+              <li>恢复所有答题者的答题资格</li>
+            </ul>
+          </section>
+        </div>
+
+        <div className="reset-prize-callout">
+          <Banknote size={19} aria-hidden="true" />
+          <div>
+            <strong>下一步先设置本轮金额</strong>
+            <span>初始化完成后会自动弹出金额设置，保存后才能发布题目。</span>
+          </div>
+        </div>
         <InlineError message={error} />
       </div>
     </Modal>

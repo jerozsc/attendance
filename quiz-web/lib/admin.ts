@@ -47,6 +47,22 @@ export function createQuestion(
   });
 }
 
+export function updateQuestion(
+  questionId: string,
+  content: string,
+  options: { key: OptionKey; text: string }[],
+  correctOption: OptionKey,
+  groupId: string,
+): Promise<HostDashboard> {
+  return hostRpc<HostDashboard>('host_update_question', {
+    p_question_id: questionId,
+    p_content: content,
+    p_options: options,
+    p_correct: correctOption,
+    p_group_id: groupId,
+  });
+}
+
 export function createGroup(name: string): Promise<HostDashboard> {
   return hostRpc<HostDashboard>('host_create_group', { p_name: name });
 }

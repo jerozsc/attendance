@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useActionState, useEffect, useRef, useState } from 'react';
 import { CircleAlert, Eye, EyeOff, LoaderCircle, LockKeyhole, LogIn } from 'lucide-react';
 import { loginAction } from './actions';
 
@@ -9,10 +9,54 @@ export function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const animations: { cancel: () => unknown }[] = [];
+    void (async () => {
+      const { animate, stagger } = await import('animejs');
+      if (cancelled) return;
+      const card = formRef.current?.closest<HTMLElement>('.login-card');
+      if (card) {
+        animations.push(animate(card, { opacity: [0, 1], y: [18, 0], duration: 520, ease: 'outCubic' }));
+        animations.push(animate(card.querySelectorAll('.login-icon, h2, .field, button[type="submit"]'), {
+          opacity: [0, 1],
+          y: [12, 0],
+          duration: 480,
+          delay: stagger(60, { start: 100 }),
+          ease: 'outCubic',
+        }));
+      }
+      const poster = document.querySelector<HTMLElement>('.login-poster h1');
+      if (poster) {
+        animations.push(animate(poster, { opacity: [0, 1], x: [-22, 0], duration: 700, ease: 'outExpo' }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+      animations.forEach((animation) => animation.cancel());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!state.error) return;
+    let cancelled = false;
+    const animations: { cancel: () => unknown }[] = [];
+    void (async () => {
+      const { animate } = await import('animejs');
+      if (cancelled || !formRef.current) return;
+      animations.push(animate(formRef.current, { x: [0, -8, 8, -6, 6, 0], duration: 430, ease: 'outQuad' }));
+    })();
+    return () => {
+      cancelled = true;
+      animations.forEach((animation) => animation.cancel());
+    };
+  }, [state.error]);
 
 
   return (
-    <form action={formAction} className="login-form" noValidate>
+    <form ref={formRef} action={formAction} className="login-form" noValidate>
       <label className="field">
         <span className="field-label">账号</span>
         <input

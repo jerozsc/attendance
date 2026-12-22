@@ -18,7 +18,6 @@ import {
   Send,
   ShieldCheck,
   Ticket,
-  Trash2,
   Trophy,
 } from 'lucide-react';
 import { Brand } from '@/components/brand';
@@ -32,19 +31,18 @@ import {
   refreshHostAction,
   revealAnswerAction,
 } from './actions';
-import { DeleteModal, DurationModal, PrizeModal, QuestionModal, ResetModal, ReviveModal } from './modals';
+import { DurationModal, PrizeModal, QuestionModal, ResetModal, ReviveModal } from './modals';
 import { BankModal } from './bank-modal';
 import { RoundSummaryModal } from './round-summary-modal';
 
 type ModalState =
-  | { type: 'question'; groupId?: string }
+  | { type: 'question'; groupId?: string; questionId?: string }
   | { type: 'bank' }
   | { type: 'duration' }
   | { type: 'revive' }
-  | { type: 'prize' }
+  | { type: 'prize'; required?: boolean }
   | { type: 'reset' }
   | { type: 'summary' }
-  | { type: 'delete'; questionId: string }
   | null;
 
 const STATUS_COPY = {
@@ -64,6 +62,8 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
   const [toast, setToast] = useState<ToastData | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const toastSeq = useRef(0);
+  const stageRef = useRef<HTMLElement>(null);
+  const timeUpKeyRef = useRef<string | null>(null);
 
   useEffect(() => setData(initialData), [initialData]);
 
@@ -90,8 +90,50 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
     : [];
   const visibleQuestions = activeGroup ? groupQuestions : questions;
   const canRegroup = status === 'waiting' && questions.every((question) => !question.published_at);
+  const prizeConfigured = activity.prize_configured === true;
   const questionGroupId = modal?.type === 'question' ? (modal.groupId ?? activeGroup?.id ?? null) : null;
   const questionGroupName = groups.find((group) => group.id === questionGroupId)?.name;
+  const editingQuestion = modal?.type === 'question' && modal.questionId
+    ? questions.find((question) => question.id === modal.questionId) ?? null
+    : null;
+
+  useEffect(() => {
+    if (status === 'counting' && remaining > 0) {
+      timeUpKeyRef.current = null;
+      return;
+    }
+    if (status !== 'counting' || remaining > 0 || !activity.current_question_id) return;
+    if (timeUpKeyRef.current === activity.current_question_id) return;
+    const questionKey = activity.current_question_id;
+    timeUpKeyRef.current = questionKey;
+    let cancelled = false;
+    const animations: { cancel: () => unknown }[] = [];
+    void (async () => {
+      const { animate, stagger } = await import('animejs');
+      if (cancelled || !stageRef.current) return;
+      const dial = stageRef.current.querySelector<HTMLElement>('.host-dial');
+      if (dial) {
+        animations.push(animate(dial, {
+          scale: [1, 1.08, 1],
+          rotate: [0, -4, 4, 0],
+          duration: 640,
+          ease: 'outQuad',
+        }));
+      }
+      animations.push(animate(stageRef.current.querySelectorAll('.stage-options li'), {
+        opacity: [1, 0.55, 1],
+        y: [0, -3, 0],
+        duration: 520,
+        delay: stagger(45),
+        ease: 'outQuad',
+      }));
+    })();
+    return () => {
+      cancelled = true;
+      animations.forEach((animation) => animation.cancel());
+      if (timeUpKeyRef.current === questionKey) timeUpKeyRef.current = null;
+    };
+  }, [status, remaining, activity.current_question_id]);
 
   const runAction = useCallback(
     async (key: string, operation: () => Promise<ActionResult>, successMessage?: string) => {
@@ -138,6 +180,11 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
       notify('info', '请先公布当前题目的答案，再发布下一题');
       return;
     }
+    if (!prizeConfigured) {
+      notify('info', '请先设置本轮金额，再发布题目');
+      setModal({ type: 'prize', required: true });
+      return;
+    }
     const siblings = questions.filter((item) => item.group_id === question.group_id).sort(byCreation);
     const index = siblings.findIndex((item) => item.id === question.id);
     if (siblings.slice(0, index).some((item) => !item.published_at)) {
@@ -168,7 +215,18 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
     [notify],
   );
 
-  const deleteTarget = modal?.type === 'delete' ? questions.find((q) => q.id === modal.questionId) ?? null : null;
+  const handleResetDone = useCallback(
+    (result: ActionResult) => {
+      if (!result.ok) {
+        notify('error', result.error);
+        return;
+      }
+      setData(result.data);
+      notify('success', '本场已初始化，请先设置本轮金额');
+      setModal({ type: 'prize', required: true });
+    },
+    [notify],
+  );
 
   return (
     <div className="host-shell">
@@ -198,26 +256,21 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
           </div>
 
           <div className="host-toolbar" aria-label="本场操作">
-            <button
-              type="button"
-              className="btn btn-dark"
-              onClick={() => setModal({ type: 'question', groupId: activeGroup?.id })}
-              disabled={busy !== null}
-              title={activeGroup ? `添加题目到「${activeGroup.name}」` : '添加题目'}
-            >
-              <Plus size={18} aria-hidden="true" />
-              添加题目
-              {activeGroup ? <span className="btn-meta">{activeGroup.name}</span> : null}
-            </button>
             <button type="button" className="btn btn-ghost" onClick={() => setModal({ type: 'duration' })} disabled={busy !== null}>
               <Clock3 size={18} aria-hidden="true" />
               时间设置
               <span className="btn-meta">{duration} 秒</span>
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => setModal({ type: 'prize' })} disabled={busy !== null}>
+            <button
+              type="button"
+              className={`btn btn-ghost${prizeConfigured ? '' : ' btn-ghost--warn'}`}
+              onClick={() => setModal({ type: 'prize', required: !prizeConfigured })}
+              disabled={busy !== null}
+              title={prizeConfigured ? '修改本轮金额' : '请先设置本轮金额，再发布题目'}
+            >
               <Banknote size={18} aria-hidden="true" />
               本轮金额
-              <span className="btn-meta">¥{formatMoney(activity.prize_pool ?? 0)}</span>
+              <span className="btn-meta">{prizeConfigured ? `¥${formatMoney(activity.prize_pool ?? 0)}` : '未设置'}</span>
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => setModal({ type: 'revive' })} disabled={busy !== null}>
               <Ticket size={18} aria-hidden="true" />
@@ -235,7 +288,7 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
         </section>
 
         <div className="stage-row">
-        <section className={`stage stage--${status}`} aria-label="当前题目与倒计时">
+        <section ref={stageRef} className={`stage stage--${status}`} aria-label="当前题目与倒计时">
           <div className="stage-copy">
             <div className="stage-topline">
               <span className="stage-index">
@@ -334,7 +387,7 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
         <section className="bank" aria-label="题库">
           <div className="bank-head">
             <div>
-              <h2>题库 <span className="count-badge">{questions.length}</span></h2>
+              <h2>题库 <span className="count-badge">{visibleQuestions.length}</span></h2>
             </div>
             <button
               type="button"
@@ -378,11 +431,11 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
               <button
                 type="button"
                 className="btn btn-dark"
-                onClick={() => setModal({ type: 'question', groupId: activeGroup?.id })}
+                onClick={() => setModal({ type: 'bank' })}
                 disabled={busy !== null}
               >
                 <Plus size={18} aria-hidden="true" />
-                {questions.length === 0 ? '添加第一道题' : '添加题目'}
+                打开题库添加题目
               </button>
             </div>
           ) : (
@@ -393,12 +446,14 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
                 const indexInGroup = siblings.findIndex((item) => item.id === question.id);
                 const isNextInGroup = !question.published_at
                   && !siblings.slice(0, indexInGroup).some((item) => !item.published_at);
-                const publishDisabled = busy !== null || status === 'counting' || !isNextInGroup;
-                const publishTitle = !isNextInGroup
-                  ? '请先发布并公布上一道题，再发布下一道题'
-                  : status === 'counting'
-                    ? '请先公布当前题目的答案，再发布下一题'
-                    : undefined;
+                const publishDisabled = busy !== null || status === 'counting' || !isNextInGroup || !prizeConfigured;
+                const publishTitle = !prizeConfigured
+                  ? '请先设置本轮金额，再发布题目'
+                  : !isNextInGroup
+                    ? '请先发布并公布上一道题，再发布下一道题'
+                    : status === 'counting'
+                      ? '请先公布当前题目的答案，再发布下一题'
+                      : undefined;
                 return (
                   <article key={question.id} className={`q-card${isCurrent ? ' is-current' : ''}`}>
                     <header className="q-card-head">
@@ -458,16 +513,6 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
                             {isNextInGroup ? '发布本题' : '等待上一题'}
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          className="q-delete"
-                          onClick={() => setModal({ type: 'delete', questionId: question.id })}
-                          disabled={busy !== null || isCurrent}
-                          title={isCurrent ? '当前题目使用中，公布答案或初始化后才能删除' : '删除题目'}
-                        >
-                          <Trash2 size={15} aria-hidden="true" />
-                          删除
-                        </button>
                       </div>
                     </footer>
                   </article>
@@ -484,6 +529,9 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
           open
           groupId={questionGroupId}
           groupName={questionGroupName}
+          question={editingQuestion}
+          groups={groups}
+          canRegroup={canRegroup}
           onClose={closeModal}
           onDone={handleModalDone}
         />
@@ -494,12 +542,17 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
           groups={groups}
           questions={questions}
           selectedGroupId={activeGroup?.id ?? null}
-          canRegroup={canRegroup}
+          currentQuestionId={activity.current_question_id}
           onSelectGroup={setSelectedGroupId}
           onAddQuestion={(groupId) => {
             setSelectedGroupId(groupId);
             setModal({ type: 'question', groupId });
           }}
+          onEditQuestion={(question) => setModal({
+            type: 'question',
+            questionId: question.id,
+            groupId: question.group_id,
+          })}
           onChanged={handleBankChanged}
           onClose={closeModal}
         />
@@ -511,16 +564,19 @@ export function HostDashboard({ initialData, hostName }: { initialData: HostDash
         <ReviveModal open onClose={closeModal} onDone={handleModalDone} />
       ) : null}
       {modal?.type === 'prize' ? (
-        <PrizeModal open current={activity.prize_pool ?? 0} onClose={closeModal} onDone={handleModalDone} />
+        <PrizeModal
+          open
+          initialRequired={modal.required === true}
+          current={activity.prize_pool ?? 0}
+          onClose={closeModal}
+          onDone={handleModalDone}
+        />
       ) : null}
       {modal?.type === 'reset' ? (
-        <ResetModal open onClose={closeModal} onDone={handleModalDone} />
+        <ResetModal open onClose={closeModal} onDone={handleResetDone} />
       ) : null}
       {modal?.type === 'summary' ? (
         <RoundSummaryModal open onClose={closeModal} />
-      ) : null}
-      {modal?.type === 'delete' ? (
-        <DeleteModal open question={deleteTarget} onClose={closeModal} onDone={handleModalDone} />
       ) : null}
 
       <Toast toast={toast} onDismiss={dismissToast} />

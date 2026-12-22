@@ -33,6 +33,7 @@ export interface HostActivity {
   countdown_end: string | null;
   duration_seconds: number;
   prize_pool: number;
+  prize_configured: boolean;
   revealed_at: string | null;
   updated_at: string;
 }

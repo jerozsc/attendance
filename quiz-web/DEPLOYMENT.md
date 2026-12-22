@@ -102,7 +102,7 @@ www.ytotsys.xyz/quiz/*    ── 根项目的 rewrite 代理 ──> 第二个 V
 
 上线前在 Supabase SQL Editor 运行最新的数据库补丁：
 
-- [20261221008000_device_resume_registration_window_groups.txt](./supabase/migrations/20261221008000_device_resume_registration_window_groups.txt)
+- [20261221009000_prize_gate_and_question_edit.txt](./supabase/migrations/20261221009000_prize_gate_and_question_edit.txt)
 
 这是包含之前全部函数的聚合补丁，重复运行安全。没有这一步，主持人点击「结算本轮」等新按钮会提示缺函数。
 
@@ -122,7 +122,7 @@ www.ytotsys.xyz/quiz/*    ── 根项目的 rewrite 代理 ──> 第二个 V
 | `www.ytotsys.xyz/quiz/` 404、静态文件也 404 | 根目录 `vercel.json` 的 rewrite 没提交、目标域名写错、或主站项目没重新部署 |
 | 第二个项目 `/quiz/` 白屏/静态资源 404 | Root Directory 是否确实选了 `quiz-web`；确认最新代码里的 `next.config.ts` 有 `basePath: '/quiz'` 和 `trailingSlash: true` |
 | 页面能开但提示缺 Supabase 配置 | 第二个 Vercel 项目少加了环境变量；加好后需要 Redeploy |
-| 提示数据库尚未初始化/缺函数 | 在 Supabase SQL Editor 运行最新 08000 `.txt` 补丁；新版页面依赖新函数和新字段，必须先运行它 |
+| 提示数据库尚未初始化/缺函数 | 在 Supabase SQL Editor 运行最新 09000 `.txt` 补丁；新版页面依赖 `prize_configured` 和 `host_update_question` 等新字段/函数，必须先运行它 |
 | 登录后跳回首页或跳到 `/login` | 确认部署的是最新代码；旧版硬编码链接已改为遵守 `/quiz` basePath 的写法 |
 | 手机端与电脑端地址不同 | 两端都使用 `https://www.ytotsys.xyz/quiz/...`，或者都先用第二个项目的 `https://<QUIZ_URL>/quiz/...` 验证 |
 | 主站其他页面坏了 | 只需恢复根 `vercel.json` 的 rewrite 配置并重新部署，`quiz-web/` 是独立目录不会动原有文件 |

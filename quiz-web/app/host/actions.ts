@@ -46,6 +46,14 @@ export async function createQuestionAction(input: unknown, groupId: unknown = nu
   return withHost(() => admin.createQuestion(content, options, correctAnswer, groupId));
 }
 
+export async function updateQuestionAction(questionId: unknown, input: unknown, groupId: unknown): Promise<ActionResult> {
+  if (!isUuid(questionId) || !isUuid(groupId)) return { ok: false, error: '题目或题组编号无效' };
+  const draft = validateQuestionDraft(input);
+  if (!draft.ok) return draft;
+  const { content, options, correctAnswer } = draft.value;
+  return withHost(() => admin.updateQuestion(questionId, content, options, correctAnswer, groupId));
+}
+
 export async function createGroupAction(name: unknown): Promise<ActionResult> {
   const trimmed = typeof name === 'string' ? name.trim() : '';
   if (!trimmed || trimmed.length > 80) return { ok: false, error: '题组名称应为 1–80 个字符' };

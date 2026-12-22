@@ -1,21 +1,34 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { CircleAlert, FolderPlus, LoaderCircle, Plus, Trash2 } from 'lucide-react';
+import { CircleAlert, FolderPlus, LoaderCircle, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import type { ActionResult, HostGroup, HostQuestion } from '@/lib/types';
-import { createGroupAction, deleteGroupAction, setQuestionGroupAction } from './actions';
+import { createGroupAction, deleteGroupAction, deleteQuestionAction } from './actions';
 
 interface BankModalProps {
   open: boolean;
   groups: HostGroup[];
   questions: HostQuestion[];
   selectedGroupId: string | null;
-  canRegroup: boolean;
+  currentQuestionId: string | null;
   onSelectGroup: (groupId: string) => void;
   onAddQuestion: (groupId: string) => void;
+  onEditQuestion: (question: HostQuestion) => void;
   onChanged: (result: ActionResult, successMessage: string) => void;
   onClose: () => void;
+}
+
+async function playRowAnimation(questionId: string, direction: 'out' | 'in') {
+  if (typeof document === 'undefined') return;
+  const row = document.querySelector<HTMLElement>(`[data-question-row="${questionId}"]`);
+  if (!row) return;
+  const { animate } = await import('animejs');
+  await new Promise<void>((resolve) => {
+    animate(row, direction === 'out'
+      ? { opacity: [1, 0], x: [0, 28], scale: [1, 0.96], duration: 220, ease: 'inQuad', onComplete: () => resolve() }
+      : { opacity: [0, 1], x: [28, 0], scale: [0.96, 1], duration: 280, ease: 'outBack', onComplete: () => resolve() });
+  });
 }
 
 export function BankModal({
@@ -23,14 +36,16 @@ export function BankModal({
   groups,
   questions,
   selectedGroupId,
-  canRegroup,
+  currentQuestionId,
   onSelectGroup,
   onAddQuestion,
+  onEditQuestion,
   onChanged,
   onClose,
 }: BankModalProps) {
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const selectedGroup = groups.find((group) => group.id === selectedGroupId) ?? groups[0] ?? null;
   const selectedQuestions = selectedGroup
     ? questions.filter((question) => question.group_id === selectedGroup.id)
@@ -72,17 +87,31 @@ export function BankModal({
     }
   }
 
-  async function moveQuestion(questionId: string, groupId: string) {
-    if (!canRegroup || busy) return;
-    setBusy(`move:${questionId}`);
+  async function removeQuestion(question: HostQuestion) {
+    if (busy) return;
+    setBusy(`delete:${question.id}`);
     try {
-      const result = await setQuestionGroupAction(questionId, groupId);
-      onChanged(result, '题目已移动到新题组');
+      await playRowAnimation(question.id, 'out');
+      const result = await deleteQuestionAction(question.id);
+      if (result.ok) {
+        setDeleteTargetId(null);
+        onChanged(result, '题目已删除');
+      } else {
+        await playRowAnimation(question.id, 'in');
+        onChanged(result, '');
+      }
     } catch {
-      onChanged({ ok: false, error: '移动题目失败，请检查网络后重试' }, '');
+      await playRowAnimation(question.id, 'in');
+      onChanged({ ok: false, error: '删除题目失败，请检查网络后重试' }, '');
     } finally {
       setBusy(null);
     }
+  }
+
+  function chooseSelectedGroup() {
+    if (!selectedGroup) return;
+    onSelectGroup(selectedGroup.id);
+    onClose();
   }
 
   return (
@@ -93,9 +122,19 @@ export function BankModal({
       title="题库管理"
       size="lg"
       footer={
-        <button type="button" className="btn btn-dark" onClick={onClose} disabled={busy !== null}>
-          关闭
-        </button>
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy !== null}>
+            关闭
+          </button>
+          <button
+            type="button"
+            className="btn btn-accent"
+            onClick={chooseSelectedGroup}
+            disabled={!selectedGroup || busy !== null}
+          >
+            选择该题组
+          </button>
+        </>
       }
     >
       <div className="bank-manager">
@@ -113,7 +152,10 @@ export function BankModal({
                   role="tab"
                   aria-selected={active}
                   className={`group-tab${active ? ' is-active' : ''}`}
-                  onClick={() => onSelectGroup(group.id)}
+                  onClick={() => {
+                    setDeleteTargetId(null);
+                    onSelectGroup(group.id);
+                  }}
                   disabled={busy !== null}
                 >
                   <span>{group.name}</span>
@@ -155,7 +197,7 @@ export function BankModal({
           {selectedQuestions.length > 0 ? (
             <p className="bank-manager-note">
               <CircleAlert size={15} aria-hidden="true" />
-              题组里还有题目，不能删除；可先移动题目到其他题组。
+              题组里还有题目，不能删除；可在下方修改或删除题目。
             </p>
           ) : null}
         </section>
@@ -171,31 +213,72 @@ export function BankModal({
             <ul className="bank-manage-list">
               {selectedQuestions.map((question) => {
                 const published = Boolean(question.published_at);
+                const isDeleting = deleteTargetId === question.id;
                 return (
-                  <li key={question.id} className="bank-manage-row">
-                    <span className="bank-manage-content">{question.content}</span>
-                    <label className="bank-manage-move">
-                      <span className="sr-only">{`移动「${question.content}」到题组`}</span>
-                      <select
-                        className="text-input bank-group-select"
-                        value={question.group_id}
-                        onChange={(event) => void moveQuestion(question.id, event.target.value)}
-                        disabled={busy !== null || !canRegroup}
-                        title={published ? '本轮已发布的题目不能调整题组' : !canRegroup ? '请先初始化进入下一轮再调整' : '移动到其他题组'}
-                      >
-                        {groups.map((group) => (
-                          <option key={group.id} value={group.id}>{group.name}</option>
-                        ))}
-                      </select>
-                    </label>
+                  <li key={question.id} data-question-row={question.id} className="bank-manage-row">
+                    {isDeleting ? (
+                      <div className="bank-delete-confirm" role="alert">
+                        <div className="bank-delete-copy">
+                          <strong>删除这道题？</strong>
+                          <span>题目、正确答案和已有答题记录都会清除。</span>
+                        </div>
+                        <div className="bank-row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-small"
+                            onClick={() => setDeleteTargetId(null)}
+                            disabled={busy !== null}
+                          >
+                            <X size={15} aria-hidden="true" />
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-small"
+                            onClick={() => void removeQuestion(question)}
+                            disabled={busy !== null}
+                          >
+                            {busy === `delete:${question.id}` ? (
+                              <LoaderCircle className="spin" size={15} aria-hidden="true" />
+                            ) : (
+                              <Trash2 size={15} aria-hidden="true" />
+                            )}
+                            {busy === `delete:${question.id}` ? '正在删除…' : '确认删除'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="bank-manage-content">{question.content}</span>
+                        <div className="bank-row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-small"
+                            onClick={() => onEditQuestion(question)}
+                            disabled={busy !== null || published}
+                            title={published ? '本轮已发布的题目不能修改，请先初始化下一轮' : '修改题目'}
+                          >
+                            <Pencil size={15} aria-hidden="true" />
+                            修改
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-small btn-ghost--danger"
+                            onClick={() => setDeleteTargetId(question.id)}
+                            disabled={busy !== null || question.id === currentQuestionId}
+                            title={question.id === currentQuestionId ? '当前题目使用中，公布答案或初始化后才能删除' : '删除题目'}
+                          >
+                            <Trash2 size={15} aria-hidden="true" />
+                            删除
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </li>
                 );
               })}
             </ul>
           )}
-          {!canRegroup ? (
-            <p className="bank-manager-note">本轮已经开始或题目已发布；初始化进入下一轮后可调整题目所属题组。</p>
-          ) : null}
           <button
             type="button"
             className="btn btn-dark btn-small bank-manager-add"
