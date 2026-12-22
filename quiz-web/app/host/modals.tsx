@@ -1,0 +1,595 @@
+'use client';
+
+import { useState, type FormEvent } from 'react';
+import { Banknote, CircleAlert, Clock3, LoaderCircle, Plus, RotateCcw, Ticket, Trash2 } from 'lucide-react';
+import { Modal } from '@/components/modal';
+import {
+  DURATION_PRESETS,
+  MAX_DURATION,
+  MAX_OPTION_LENGTH,
+  MAX_QUESTION_LENGTH,
+  MAX_REVIVE_CARDS,
+  MIN_DURATION,
+  MIN_REVIVE_CARDS,
+  REVIVE_PRESETS,
+  emptyDraft,
+  formatMoney,
+  parseIntegerInRange,
+  parsePrizeAmount,
+  validateQuestionDraft,
+  type OptionKey,
+  type QuestionDraft,
+} from '@/lib/rules';
+import type { ActionResult, HostQuestion } from '@/lib/types';
+import {
+  createQuestionAction,
+  deleteQuestionAction,
+  resetActivityAction,
+  setDurationAction,
+  setPrizePoolAction,
+  setReviveCardsAction,
+} from './actions';
+
+interface BaseModalProps {
+  open: boolean;
+  onClose: () => void;
+  onDone: (result: ActionResult, successMessage: string) => void;
+}
+
+function Spinner() {
+  return <LoaderCircle className="spin" size={18} aria-hidden="true" />;
+}
+
+function InlineError({ message }: { message: string }) {
+  if (!message) return null;
+  return (
+    <p className="form-error" role="alert">
+      <CircleAlert size={17} aria-hidden="true" />
+      <span>{message}</span>
+    </p>
+  );
+}
+
+export function QuestionModal({ open, onClose, onDone }: BaseModalProps) {
+  const [draft, setDraft] = useState<QuestionDraft>(emptyDraft);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  function updateContent(content: string) {
+    setDraft((previous) => ({ ...previous, content }));
+    if (error) setError('');
+  }
+
+  function updateOption(key: OptionKey, text: string) {
+    setDraft((previous) => {
+      const options = previous.options.map((option) => (option.key === key ? { ...option, text } : option));
+      let correctAnswer = previous.correctAnswer;
+      if (correctAnswer === key && !text.trim()) {
+        const fallback = options.find((option) => option.text.trim());
+        if (fallback) correctAnswer = fallback.key;
+      }
+      return { ...previous, options, correctAnswer };
+    });
+    if (error) setError('');
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const validation = validateQuestionDraft(draft);
+    if (!validation.ok) {
+      setError(validation.error);
+      return;
+    }
+    setError('');
+    setPending(true);
+    try {
+      const result = await createQuestionAction(validation.value);
+      if (result.ok) {
+        onDone(result, '题目已保存到题库');
+      } else {
+        setError(result.error);
+      }
+    } catch {
+      setError('保存失败，请检查网络后重试');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      busy={pending}
+      title="添加题目"
+      size="lg"
+      footer={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
+          <button type="submit" form="question-form" className="btn btn-accent" disabled={pending}>
+            {pending ? <Spinner /> : <Plus size={18} aria-hidden="true" />}
+            {pending ? '保存中…' : '保存题目'}
+          </button>
+        </>
+      }
+    >
+      <form id="question-form" className="question-form" onSubmit={handleSubmit} noValidate>
+        <label className="field">
+          <span className="field-label">
+            题目内容
+            <span className="field-hint">{draft.content.length} / {MAX_QUESTION_LENGTH}</span>
+          </span>
+          <textarea
+            className="text-input textarea"
+            value={draft.content}
+            onChange={(event) => updateContent(event.target.value)}
+            placeholder="请输入题目内容"
+            rows={3}
+            maxLength={MAX_QUESTION_LENGTH}
+            disabled={pending}
+            data-autofocus
+          />
+        </label>
+
+        <fieldset className="field option-builder">
+          <legend className="field-label">选项</legend>
+          <div className="draft-options">
+            {draft.options.map((option) => (
+              <label className="draft-option" key={option.key}>
+                <span className="draft-option-key" aria-hidden="true">{option.key}</span>
+                <input
+                  className="text-input draft-option-input"
+                  type="text"
+                  value={option.text}
+                  onChange={(event) => updateOption(option.key, event.target.value)}
+                  placeholder={`输入选项 ${option.key} 的内容`}
+                  aria-label={`选项 ${option.key}`}
+                  maxLength={MAX_OPTION_LENGTH}
+                  disabled={pending}
+                />
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset className="field correct-picker">
+          <legend className="field-label">正确答案</legend>
+          <div className="key-options">
+            {draft.options.map((option) => {
+              const active = draft.correctAnswer === option.key;
+              const unavailable = !option.text.trim();
+              return (
+                <label
+                  key={option.key}
+                  className={`key-option${active ? ' is-active' : ''}${unavailable ? ' is-unavailable' : ''}`}
+                >
+                  <input
+                    type="radio"
+                    name="correctAnswer"
+                    value={option.key}
+                    checked={active}
+                    onChange={() => {
+                      setDraft((previous) => ({ ...previous, correctAnswer: option.key }));
+                      if (error) setError('');
+                    }}
+                    disabled={pending || (unavailable && !active)}
+                    className="sr-only"
+                  />
+                  <span className="key-option-letter">{option.key}</span>
+                  {active ? <span className="key-option-note">正确答案</span> : null}
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <InlineError message={error} />
+      </form>
+    </Modal>
+  );
+}
+
+export function DurationModal({ open, onClose, onDone, current }: BaseModalProps & { current: number }) {
+  const [value, setValue] = useState(String(current));
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  function choose(seconds: number) {
+    setValue(String(seconds));
+    if (error) setError('');
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const seconds = parseIntegerInRange(value, MIN_DURATION, MAX_DURATION);
+    if (seconds === null) {
+      setError('时间范围应为 5–120 秒');
+      return;
+    }
+    setError('');
+    setPending(true);
+    try {
+      const result = await setDurationAction(seconds);
+      if (result.ok) onDone(result, `答题时间已设为 ${seconds} 秒`);
+      else setError(result.error);
+    } catch {
+      setError('保存失败，请检查网络后重试');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      busy={pending}
+      title="设置题目时间"
+      size="md"
+      footer={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
+          <button type="submit" form="duration-form" className="btn btn-accent" disabled={pending}>
+            {pending ? <Spinner /> : <Clock3 size={18} aria-hidden="true" />}
+            {pending ? '保存中…' : '保存设置'}
+          </button>
+        </>
+      }
+    >
+      <form id="duration-form" className="stack-form" onSubmit={handleSubmit} noValidate>
+        <div className="form-section">
+          <p className="field-label">常用时间（秒）</p>
+          <div className="preset-grid preset-grid--six">
+            {DURATION_PRESETS.map((seconds) => (
+              <button
+                type="button"
+                key={seconds}
+                className={`preset-btn${value === String(seconds) ? ' is-active' : ''}`}
+                aria-pressed={value === String(seconds)}
+                onClick={() => choose(seconds)}
+                disabled={pending}
+              >
+                {seconds} 秒
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <label className="field">
+          <span className="field-label">自定义时间（5–120 秒）</span>
+          <span className="input-with-suffix">
+            <input
+              className="text-input"
+              type="number"
+              inputMode="numeric"
+              min={MIN_DURATION}
+              max={MAX_DURATION}
+              step={1}
+              value={value}
+              onChange={(event) => {
+                setValue(event.target.value);
+                if (error) setError('');
+              }}
+              disabled={pending}
+            />
+            <span className="input-suffix">秒</span>
+          </span>
+        </label>
+
+        <InlineError message={error} />
+      </form>
+    </Modal>
+  );
+}
+
+export function PrizeModal({ open, onClose, onDone, current }: BaseModalProps & { current: number }) {
+  const [value, setValue] = useState(String(current));
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const normalized = parsePrizeAmount(value);
+    if (normalized === null) {
+      setError('本轮金额应为 0–1000000 元，最多两位小数');
+      return;
+    }
+    setError('');
+    setPending(true);
+    try {
+      const result = await setPrizePoolAction(normalized);
+      if (result.ok) onDone(result, `本轮金额已设为 ¥${formatMoney(normalized)}`);
+      else setError(result.error);
+    } catch {
+      setError('保存失败，请检查网络后重试');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      busy={pending}
+      title="设置本轮金额"
+      size="md"
+      footer={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
+          <button type="submit" form="prize-form" className="btn btn-accent" disabled={pending}>
+            {pending ? <Spinner /> : <Banknote size={18} aria-hidden="true" />}
+            {pending ? '保存中…' : '保存金额'}
+          </button>
+        </>
+      }
+    >
+      <form id="prize-form" className="stack-form" onSubmit={handleSubmit} noValidate>
+        <label className="field">
+          <span className="field-label">本轮金额</span>
+          <span className="input-with-suffix">
+            <input
+              className="text-input"
+              type="number"
+              inputMode="decimal"
+              min={0}
+              max={1000000}
+              step="0.01"
+              value={value}
+              onChange={(event) => {
+                setValue(event.target.value);
+                if (error) setError('');
+              }}
+              disabled={pending}
+              data-autofocus
+            />
+            <span className="input-suffix">元</span>
+          </span>
+        </label>
+        <p className="field-help">全部通关者平分本轮金额，含使用复活卡通关的答题者。</p>
+        <InlineError message={error} />
+      </form>
+    </Modal>
+  );
+}
+
+export function ReviveModal({ open, onClose, onDone }: BaseModalProps) {
+  const [employeeNo, setEmployeeNo] = useState('');
+  const [preset, setPreset] = useState(String(REVIVE_PRESETS[0]));
+  const [customCount, setCustomCount] = useState(String(REVIVE_PRESETS[0]));
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const no = employeeNo.trim();
+    if (!no) {
+      setError('请输入工号');
+      return;
+    }
+    if (no.length > 50) {
+      setError('工号最多 50 个字符');
+      return;
+    }
+    const rawCount = preset === 'custom' ? customCount : preset;
+    const count = parseIntegerInRange(rawCount, MIN_REVIVE_CARDS, MAX_REVIVE_CARDS);
+    if (count === null) {
+      setError('复活卡数量应为 1–100 张');
+      return;
+    }
+    setError('');
+    setPending(true);
+    try {
+      const result = await setReviveCardsAction(no, count);
+      if (result.ok) onDone(result, `已为工号 ${no} 设置 ${count} 张复活卡`);
+      else setError(result.error);
+    } catch {
+      setError('保存失败，请检查网络后重试');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      busy={pending}
+      title="设置复活卡"
+      size="md"
+      footer={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
+          <button type="submit" form="revive-form" className="btn btn-accent" disabled={pending}>
+            {pending ? <Spinner /> : <Ticket size={18} aria-hidden="true" />}
+            {pending ? '保存中…' : '确认发放'}
+          </button>
+        </>
+      }
+    >
+      <form id="revive-form" className="stack-form" onSubmit={handleSubmit} noValidate>
+        <label className="field">
+          <span className="field-label">用户工号</span>
+          <input
+            className="text-input"
+            type="text"
+            value={employeeNo}
+            onChange={(event) => {
+              setEmployeeNo(event.target.value);
+              if (error) setError('');
+            }}
+            placeholder="请输入用户工号"
+            maxLength={50}
+            autoCapitalize="characters"
+            spellCheck={false}
+            disabled={pending}
+            data-autofocus
+          />
+        </label>
+
+        <fieldset className="field revive-picker">
+          <legend className="field-label">复活卡数量</legend>
+          <div className="preset-grid preset-grid--six">
+            {REVIVE_PRESETS.map((count) => (
+              <button
+                type="button"
+                key={count}
+                className={`preset-btn${preset === String(count) ? ' is-active' : ''}`}
+                aria-pressed={preset === String(count)}
+                onClick={() => {
+                  setPreset(String(count));
+                  if (error) setError('');
+                }}
+                disabled={pending}
+              >
+                {count} 张
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`preset-btn${preset === 'custom' ? ' is-active' : ''}`}
+              aria-pressed={preset === 'custom'}
+              onClick={() => {
+                setPreset('custom');
+                if (error) setError('');
+              }}
+              disabled={pending}
+            >
+              自定义
+            </button>
+          </div>
+          {preset === 'custom' ? (
+            <label className="field custom-revive-field">
+              <span className="sr-only">自定义复活卡数量</span>
+              <span className="input-with-suffix">
+                <input
+                  className="text-input"
+                  type="number"
+                  inputMode="numeric"
+                  min={MIN_REVIVE_CARDS}
+                  max={MAX_REVIVE_CARDS}
+                  step={1}
+                  value={customCount}
+                  onChange={(event) => {
+                    setCustomCount(event.target.value);
+                    if (error) setError('');
+                  }}
+                  placeholder="1–100"
+                  disabled={pending}
+                />
+                <span className="input-suffix">张</span>
+              </span>
+            </label>
+          ) : null}
+        </fieldset>
+
+        <InlineError message={error} />
+      </form>
+    </Modal>
+  );
+}
+
+export function ResetModal({ open, onClose, onDone }: BaseModalProps) {
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function confirm() {
+    if (pending) return;
+    setError('');
+    setPending(true);
+    try {
+      const result = await resetActivityAction();
+      if (result.ok) onDone(result, '活动已初始化，所有答题者回到等待状态');
+      else setError(result.error);
+    } catch {
+      setError('初始化失败，请检查网络后重试');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      busy={pending}
+      tone="danger"
+      title="初始化本场活动"
+      size="md"
+      footer={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
+          <button type="button" className="btn btn-danger" onClick={confirm} disabled={pending}>
+            {pending ? <Spinner /> : <RotateCcw size={18} aria-hidden="true" />}
+            {pending ? '初始化中…' : '确认初始化'}
+          </button>
+        </>
+      }
+    >
+      <div className="confirm-body">
+        <div className="danger-seal" aria-hidden="true"><RotateCcw size={26} /></div>
+        <p className="confirm-lead">确定要重置所有答题状态吗？</p>
+        <ul className="effect-list">
+          <li>清空本场全部答题记录与已公布的结果</li>
+          <li>结束当前题目，倒计时立即停止</li>
+          <li>恢复所有答题者的答题资格</li>
+        </ul>
+        <InlineError message={error} />
+      </div>
+    </Modal>
+  );
+}
+
+export function DeleteModal({ open, onClose, onDone, question }: BaseModalProps & { question: HostQuestion | null }) {
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function confirm() {
+    if (pending || !question) return;
+    setError('');
+    setPending(true);
+    try {
+      const result = await deleteQuestionAction(question.id);
+      if (result.ok) onDone(result, '题目已删除');
+      else setError(result.error);
+    } catch {
+      setError('删除失败，请检查网络后重试');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      busy={pending}
+      tone="danger"
+      title="删除这道题目？"
+      size="md"
+      footer={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={pending}>取消</button>
+          <button type="button" className="btn btn-danger" onClick={confirm} disabled={pending || !question}>
+            {pending ? <Spinner /> : <Trash2 size={18} aria-hidden="true" />}
+            {pending ? '删除中…' : '确认删除'}
+          </button>
+        </>
+      }
+    >
+      <div className="confirm-body">
+        <div className="danger-seal danger-seal--small" aria-hidden="true"><Trash2 size={23} /></div>
+        {question ? <p className="confirm-quote">{question.content}</p> : null}
+        <ul className="effect-list">
+          <li>题目及其正确答案会被永久移除</li>
+          <li>这道题已有的答题记录和统计也会一并清除</li>
+        </ul>
+        <InlineError message={error} />
+      </div>
+    </Modal>
+  );
+}

@@ -1,0 +1,567 @@
+-- 增量补丁：已发布题目不可重复发布；未点提交时，倒计时结束按最后选中的选项自动交卷。
+-- 在 Supabase SQL Editor 中整段运行。不会清空已有题目、答题记录或复活卡。
+-- 已建过表的库直接运行本文件即可（本文件已包含 010000 的最终函数定义）；
+-- 全新数据库按文件名顺序运行全部迁移。
+--
+-- 说明：在旧库中无法判断历史题目是否曾发布，因此首次添加 published_at 字段时，
+-- 会把当时已存在的题目全部标记为“已发布”。之后新建的未发布题目不受影响。
+-- 如某道旧题确定从未发布且需要允许发布，可由管理员手动执行：
+--   update public.questions set published_at = null where id = '<题目id>';
+
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'questions' and column_name = 'published_at'
+  ) then
+    alter table public.questions add column published_at timestamptz;
+    update public.questions set published_at = now() where published_at is null;
+  end if;
+end;
+$$;
+
+-- One row per participant/question holds the currently selected (not yet submitted) option.
+-- Selecting again overwrites the row, so the last selected option is what auto-finalization uses.
+create table if not exists public.answer_drafts (
+  question_id uuid not null references public.questions(id) on delete cascade,
+  participant_id uuid not null references public.participants(id) on delete cascade,
+  selected_option text not null check (selected_option in ('A', 'B', 'C', 'D')),
+  selected_at timestamptz not null default now(),
+  primary key (question_id, participant_id)
+);
+
+revoke all on table public.answer_drafts from public, anon, authenticated;
+alter table public.answer_drafts enable row level security;
+
+-- Host dashboard: include published_at so the host UI can hide the publish action.
+create or replace function public.host_dashboard(p_secret text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_activity public.activities%rowtype;
+  v_result jsonb;
+begin
+  if not public._is_host(p_secret) then
+    raise exception '主持人身份校验失败' using errcode = '42501';
+  end if;
+
+  select * into v_activity from public.activities where id = 1;
+
+  select jsonb_build_object(
+    'server_now', now(),
+    'activity', jsonb_build_object(
+      'status', v_activity.status,
+      'current_question_id', v_activity.current_question_id,
+      'countdown_end', v_activity.countdown_end,
+      'duration_seconds', v_activity.duration_seconds,
+      'revealed_at', v_activity.revealed_at,
+      'updated_at', v_activity.updated_at
+    ),
+    'questions', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', q.id,
+        'content', q.content,
+        'options', q.options,
+        'correct_option', k.correct_option,
+        'created_at', q.created_at,
+        'published_at', q.published_at,
+        'answer_count', (select count(*)::int from public.answers a where a.question_id = q.id),
+        'correct_count', (select count(*)::int from public.answers a where a.question_id = q.id and a.is_correct)
+      ) order by q.created_at, q.id)
+      from public.questions q
+      join public.question_keys k on k.question_id = q.id
+    ), '[]'::jsonb)
+  ) into v_result;
+
+  return v_result;
+end;
+$$;
+
+-- A question can be published only once, permanently (reset does not clear published_at).
+create or replace function public.host_publish_question(p_secret text, p_question_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_activity public.activities%rowtype;
+  v_published_at timestamptz;
+begin
+  if not public._is_host(p_secret) then
+    raise exception '主持人身份校验失败' using errcode = '42501';
+  end if;
+
+  select * into v_activity from public.activities where id = 1 for update;
+
+  select q.published_at into v_published_at
+  from public.questions q
+  where q.id = p_question_id
+  for update;
+
+  if not found then
+    raise exception '题目不存在或已删除' using errcode = 'P0001';
+  end if;
+
+  if v_published_at is not null or v_activity.current_question_id = p_question_id then
+    raise exception '这道题已经发布过，不能重复发布' using errcode = 'P0001';
+  end if;
+
+  if v_activity.status = 'counting' then
+    raise exception '当前题目尚未公布答案，请先公布答案或初始化活动' using errcode = 'P0001';
+  end if;
+
+  if not exists (
+    select 1 from public.question_keys k where k.question_id = p_question_id
+  ) then
+    raise exception '题目缺少正确答案' using errcode = 'P0001';
+  end if;
+
+  update public.questions set published_at = now() where id = p_question_id;
+
+  update public.activities
+  set status = 'counting',
+      current_question_id = p_question_id,
+      countdown_end = now() + make_interval(secs => v_activity.duration_seconds),
+      revealed_at = null,
+      updated_at = now()
+  where id = 1;
+
+  return public.host_dashboard(p_secret);
+end;
+$$;
+
+-- Revealing also finalizes any still-draft selections (made before the deadline),
+-- so someone who selected but never pressed submit is graded on their last selected option.
+-- Anything short of a correct finalized answer counts as wrong for revive-card settlement.
+create or replace function public.host_reveal_answer(p_secret text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_activity public.activities%rowtype;
+  v_correct text;
+begin
+  if not public._is_host(p_secret) then
+    raise exception '主持人身份校验失败' using errcode = '42501';
+  end if;
+
+  select * into v_activity from public.activities where id = 1 for update;
+
+  if v_activity.status <> 'counting' or v_activity.current_question_id is null then
+    raise exception '当前没有正在作答的题目' using errcode = 'P0001';
+  end if;
+
+  select k.correct_option into v_correct
+  from public.question_keys k
+  where k.question_id = v_activity.current_question_id;
+
+  if v_correct is null then
+    raise exception '当前题目缺少正确答案' using errcode = 'P0001';
+  end if;
+
+  insert into public.answers (participant_id, question_id, selected_option, is_correct)
+  select d.participant_id, d.question_id, d.selected_option, (d.selected_option = v_correct)
+  from public.answer_drafts d
+  where d.question_id = v_activity.current_question_id
+  on conflict (question_id, participant_id) do nothing;
+
+  delete from public.answer_drafts where question_id = v_activity.current_question_id;
+
+  update public.activities
+  set status = 'reviewing', revealed_at = now(), updated_at = now()
+  where id = 1;
+
+  update public.answers
+  set revealed_at = now()
+  where question_id = v_activity.current_question_id and revealed_at is null;
+
+  -- Wrong or unanswered alike spend one revive card; without one, eligibility ends here.
+  -- Rows pre-created by the host without an auth user are left untouched.
+  update public.participants p
+  set revive_cards = case when p.revive_cards > 0 then p.revive_cards - 1 else p.revive_cards end,
+      eliminated = p.revive_cards <= 0,
+      updated_at = now()
+  where p.eliminated = false
+    and p.auth_user_id is not null
+    and not exists (
+      select 1 from public.answers a
+      where a.question_id = v_activity.current_question_id
+        and a.participant_id = p.id
+        and a.is_correct = true
+    );
+
+  return public.host_dashboard(p_secret);
+end;
+$$;
+
+create or replace function public.host_reset_activity(p_secret text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public._is_host(p_secret) then
+    raise exception '主持人身份校验失败' using errcode = '42501';
+  end if;
+
+  perform 1 from public.activities where id = 1 for update;
+
+  -- Explicit WHERE true is required by Supabase's safeupdate extension.
+  delete from public.answer_drafts where true;
+  delete from public.answers where true;
+  update public.participants set eliminated = false, updated_at = now() where eliminated = true;
+  update public.activities
+  set status = 'waiting',
+      current_question_id = null,
+      countdown_end = null,
+      revealed_at = null,
+      updated_at = now()
+  where id = 1;
+
+  return public.host_dashboard(p_secret);
+end;
+$$;
+
+-- Participant state now includes the saved draft selection (my_selection), separately from
+-- the finalized answer (my_answer). Correctness is still hidden until the host reveals it.
+create or replace function public.get_play_state()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_activity public.activities%rowtype;
+  v_participant public.participants%rowtype;
+  v_question public.questions%rowtype;
+  v_answer public.answers%rowtype;
+  v_selection public.answer_drafts%rowtype;
+  v_me jsonb;
+  v_question_json jsonb;
+  v_answer_json jsonb;
+  v_selection_json jsonb;
+  v_review jsonb;
+  v_correct text;
+  v_counts jsonb;
+  v_position bigint;
+  v_total_questions bigint;
+  v_total_answers integer;
+begin
+  if v_uid is null then
+    raise exception '请先建立答题会话' using errcode = '42501';
+  end if;
+
+  select * into v_activity from public.activities where id = 1;
+  select * into v_participant from public.participants where auth_user_id = v_uid;
+
+  if found then
+    v_me := jsonb_build_object(
+      'id', v_participant.id,
+      'department', v_participant.department,
+      'name', v_participant.name,
+      'employee_no', v_participant.employee_no,
+      'revive_cards', v_participant.revive_cards,
+      'eliminated', v_participant.eliminated
+    );
+  end if;
+
+  if v_activity.current_question_id is not null then
+    select * into v_question from public.questions where id = v_activity.current_question_id;
+
+    if found then
+      select p.position, p.total into v_position, v_total_questions
+      from (
+        select q.id,
+               row_number() over (order by q.created_at, q.id) as position,
+               count(*) over () as total
+        from public.questions q
+      ) p
+      where p.id = v_question.id;
+
+      v_question_json := jsonb_build_object(
+        'id', v_question.id,
+        'content', v_question.content,
+        'options', v_question.options,
+        'position', v_position,
+        'total_questions', v_total_questions
+      );
+
+      if v_activity.status = 'reviewing' then
+        select correct_option into v_correct from public.question_keys where question_id = v_question.id;
+
+        select coalesce(jsonb_object_agg(o->>'key', (
+          select count(*)::int from public.answers a
+          where a.question_id = v_question.id and a.selected_option = o->>'key'
+        )), '{}'::jsonb)
+        into v_counts
+        from jsonb_array_elements(v_question.options) o;
+
+        select count(*)::int into v_total_answers
+        from public.answers where question_id = v_question.id;
+
+        if v_correct is not null then
+          v_review := jsonb_build_object(
+            'correct_option', v_correct,
+            'total_count', v_total_answers,
+            'option_counts', v_counts
+          );
+        end if;
+      end if;
+
+      select * into v_answer from public.answers
+      where question_id = v_question.id and participant_id = v_participant.id;
+
+      if found then
+        v_answer_json := jsonb_build_object(
+          'selected_option', v_answer.selected_option,
+          'submitted_at', v_answer.submitted_at,
+          'is_correct', case when v_answer.revealed_at is not null then v_answer.is_correct else null end
+        );
+      end if;
+
+      if v_participant.id is not null and v_answer_json is null then
+        select * into v_selection from public.answer_drafts d
+        where d.question_id = v_question.id and d.participant_id = v_participant.id;
+
+        if found then
+          v_selection_json := jsonb_build_object(
+            'selected_option', v_selection.selected_option,
+            'selected_at', v_selection.selected_at
+          );
+        end if;
+      end if;
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'server_now', now(),
+    'activity', jsonb_build_object(
+      'status', v_activity.status,
+      'current_question_id', v_activity.current_question_id,
+      'countdown_end', v_activity.countdown_end,
+      'duration_seconds', v_activity.duration_seconds,
+      'revealed_at', v_activity.revealed_at
+    ),
+    'me', v_me,
+    'question', v_question_json,
+    'my_answer', v_answer_json,
+    'my_selection', v_selection_json,
+    'review', v_review
+  );
+end;
+$$;
+
+-- Called on every option click. The latest saved selection wins until the answer is submitted.
+create or replace function public.save_selection(p_question_id uuid, p_option text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_option text := upper(btrim(coalesce(p_option, '')));
+  v_activity public.activities%rowtype;
+  v_participant public.participants%rowtype;
+  v_question public.questions%rowtype;
+begin
+  if v_uid is null then
+    raise exception '请先建立答题会话' using errcode = '42501';
+  end if;
+
+  if v_option not in ('A', 'B', 'C', 'D') then
+    raise exception '选项无效' using errcode = '22023';
+  end if;
+
+  select * into v_activity from public.activities where id = 1 for share;
+  if not found then
+    raise exception '活动尚未初始化' using errcode = 'P0001';
+  end if;
+
+  if v_activity.status <> 'counting' or v_activity.current_question_id is distinct from p_question_id then
+    raise exception '当前题目不可作答，请刷新页面' using errcode = 'P0001';
+  end if;
+
+  if v_activity.countdown_end is null or now() >= v_activity.countdown_end then
+    raise exception '答题时间已结束，无法提交' using errcode = 'P0001';
+  end if;
+
+  select * into v_participant from public.participants where auth_user_id = v_uid for share;
+  if not found then
+    raise exception '请先填写个人信息' using errcode = 'P0001';
+  end if;
+
+  if v_participant.eliminated then
+    raise exception '您已失去本轮答题资格' using errcode = 'P0001';
+  end if;
+
+  select * into v_question from public.questions where id = p_question_id;
+  if not found then
+    raise exception '题目不存在' using errcode = 'P0001';
+  end if;
+
+  if not exists (
+    select 1 from jsonb_array_elements(v_question.options) o where o->>'key' = v_option
+  ) then
+    raise exception '选项无效' using errcode = '22023';
+  end if;
+
+  if exists (
+    select 1 from public.answers a
+    where a.question_id = p_question_id and a.participant_id = v_participant.id
+  ) then
+    raise exception '你已提交过本题答案，不能修改' using errcode = 'P0001';
+  end if;
+
+  insert into public.answer_drafts (question_id, participant_id, selected_option, selected_at)
+  values (p_question_id, v_participant.id, v_option, now())
+  on conflict (question_id, participant_id) do update
+  set selected_option = excluded.selected_option,
+      selected_at = now();
+
+  return public.get_play_state();
+end;
+$$;
+
+create or replace function public.submit_answer(p_question_id uuid, p_option text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_option text := upper(btrim(coalesce(p_option, '')));
+  v_activity public.activities%rowtype;
+  v_participant public.participants%rowtype;
+  v_question public.questions%rowtype;
+  v_correct text;
+begin
+  if v_uid is null then
+    raise exception '请先建立答题会话' using errcode = '42501';
+  end if;
+
+  if v_option not in ('A', 'B', 'C', 'D') then
+    raise exception '选项无效' using errcode = '22023';
+  end if;
+
+  select * into v_activity from public.activities where id = 1 for share;
+  if not found then
+    raise exception '活动尚未初始化' using errcode = 'P0001';
+  end if;
+
+  if v_activity.status <> 'counting' or v_activity.current_question_id is distinct from p_question_id then
+    raise exception '当前题目不可作答，请刷新页面' using errcode = 'P0001';
+  end if;
+
+  if v_activity.countdown_end is null or now() >= v_activity.countdown_end then
+    raise exception '答题时间已结束，无法提交' using errcode = 'P0001';
+  end if;
+
+  select * into v_participant from public.participants where auth_user_id = v_uid for share;
+  if not found then
+    raise exception '请先填写个人信息' using errcode = 'P0001';
+  end if;
+
+  if v_participant.eliminated then
+    raise exception '您已失去本轮答题资格' using errcode = 'P0001';
+  end if;
+
+  select * into v_question from public.questions where id = p_question_id;
+  if not found then
+    raise exception '题目不存在' using errcode = 'P0001';
+  end if;
+
+  if not exists (
+    select 1 from jsonb_array_elements(v_question.options) o where o->>'key' = v_option
+  ) then
+    raise exception '选项无效' using errcode = '22023';
+  end if;
+
+  select correct_option into v_correct from public.question_keys where question_id = p_question_id;
+  if v_correct is null then
+    raise exception '题目答案未配置' using errcode = 'P0001';
+  end if;
+
+  insert into public.answers (participant_id, question_id, selected_option, is_correct)
+  values (v_participant.id, p_question_id, v_option, v_correct = v_option)
+  on conflict (question_id, participant_id) do nothing;
+
+  if not found then
+    raise exception '你已提交过本题答案，不能重复作答' using errcode = 'P0001';
+  end if;
+
+  delete from public.answer_drafts d
+  where d.question_id = p_question_id and d.participant_id = v_participant.id;
+
+  return public.get_play_state();
+end;
+$$;
+
+-- Called by the participant UI when the countdown reaches zero. Converts that participant's
+-- saved draft (if any) into a final answer. Idempotent; does nothing before the deadline.
+create or replace function public.finalize_expired_answer()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_activity public.activities%rowtype;
+  v_participant public.participants%rowtype;
+begin
+  if v_uid is null then
+    raise exception '请先建立答题会话' using errcode = '42501';
+  end if;
+
+  select * into v_activity from public.activities where id = 1 for share;
+  if not found then
+    return public.get_play_state();
+  end if;
+
+  select * into v_participant from public.participants where auth_user_id = v_uid;
+  if not found or v_participant.id is null then
+    return public.get_play_state();
+  end if;
+
+  if v_activity.status = 'counting'
+     and v_activity.current_question_id is not null
+     and v_activity.countdown_end is not null
+     and now() >= v_activity.countdown_end then
+    insert into public.answers (participant_id, question_id, selected_option, is_correct)
+    select d.participant_id, d.question_id, d.selected_option, (d.selected_option = k.correct_option)
+    from public.answer_drafts d
+    join public.question_keys k on k.question_id = d.question_id
+    where d.participant_id = v_participant.id
+      and d.question_id = v_activity.current_question_id
+    on conflict (question_id, participant_id) do nothing;
+
+    delete from public.answer_drafts d
+    where d.participant_id = v_participant.id
+      and d.question_id = v_activity.current_question_id
+      and exists (
+        select 1 from public.answers a
+        where a.question_id = d.question_id and a.participant_id = d.participant_id
+      );
+  end if;
+
+  return public.get_play_state();
+end;
+$$;
+
+revoke all on function public.save_selection(uuid, text) from public, anon, authenticated;
+revoke all on function public.finalize_expired_answer() from public, anon, authenticated;
+grant execute on function public.save_selection(uuid, text) to authenticated;
+grant execute on function public.finalize_expired_answer() to authenticated;
+
+notify pgrst, 'reload schema';
