@@ -1,3 +1,9 @@
 {
-  "trailingSlash": true
+  "trailingSlash": true,
+  "rewrites": [
+    {
+      "source": "/quiz/:path*",
+      "destination": "https://attendance-quiz.vercel.app/quiz/:path*"
+    }
+  ]
 }
